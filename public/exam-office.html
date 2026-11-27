@@ -2140,20 +2140,31 @@
       }
     } catch (err) { console.error('Failed to load active settings:', err); }
   }
-  async function saveActiveSchoolSettings() {
+    async function saveActiveSchoolSettings() {
     const current_term = document.getElementById('activeTermInput').value;
     const current_session = document.getElementById('activeSessionInput').value.trim();
     if (!current_session) return showToast('Enter a valid session.');
+    
     try {
-            const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/settings`, {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/settings`, {
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ current_term, current_session, school_id: getSchoolId() })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
+      
       showToast('Active term and session updated successfully!');
-    } catch (err) { showToast(err.message || 'Could not save active settings.'); }
+      
+      // THIS IS THE MISSING PIECE - Sync the deadline and fee tabs
+      document.getElementById('tsTerm').value = current_term;
+      document.getElementById('tsSession').value = current_session;
+      document.getElementById('feeTerm').value = current_term;
+      document.getElementById('feeSession').value = current_session;
+      
+    } catch (err) { 
+      showToast(err.message || 'Could not save active settings.'); 
+    }
   }
 
   /* ============ SETTINGS ============ */
