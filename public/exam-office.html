@@ -2132,7 +2132,7 @@
   /* ============ ACTIVE SESSION ============ */
   async function loadActiveSchoolSettings() {
     try {
-      const res = await fetch(`${API_BASE}/api/exam-office/settings`);
+            const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/settings?school_id=${getSchoolId()}`);
       const data = await res.json();
       if (data.settings) {
         document.getElementById('activeTermInput').value = data.settings.current_term || 'First Term';
@@ -2145,9 +2145,10 @@
     const current_session = document.getElementById('activeSessionInput').value.trim();
     if (!current_session) return showToast('Enter a valid session.');
     try {
-      const res = await fetch(`${API_BASE}/api/exam-office/settings`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_term, current_session })
+            const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/settings`, {
+        method: 'POST', 
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_term, current_session, school_id: getSchoolId() })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
