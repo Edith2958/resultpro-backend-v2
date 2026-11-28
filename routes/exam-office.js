@@ -79,8 +79,8 @@ router.post('/settings', async (req, res) => {
     let rows;
     if (checkRes.rows.length > 0) {
       const updateRes = await pool.query(
-        `UPDATE school_settings SET current_term = $1, current_session = $2, updated_at = NOW() WHERE id = $3 RETURNING current_term, current_session`,
-        [current_term, current_session, checkRes.rows[0].id]
+        `UPDATE school_settings SET current_term = $1, current_session = $2, updated_at = NOW() WHERE school_id = $3 RETURNING current_term, current_session`,
+        [current_term, current_session, school_id]
       );
       rows = updateRes.rows;
     } else {
