@@ -1,7 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
+const { getActiveTermSession } = require('../utils/activeTerm');
+const { getSchoolProfileOrBlank } = require('../utils/schoolInfo');
 const { getGrade, rankByTotal, ordinal } = require('../utils/grading');
+const { requireAuth, createToken } = require('../utils/auth');
+const { loginProtection, createAttemptLimiter } = require('../utils/rateLimit');
+
+// Wrong-PIN attempts per student: 10 in 15 minutes, then a wait.
+const pinGuard = createAttemptLimiter({ windowMs: 15 * 60 * 1000, max: 10 });
 
 function getPrincipalComment(average) {
   if (average >= 90) return "An outstanding performance! Keep up the brilliant work.";
@@ -11,57 +18,29 @@ function getPrincipalComment(average) {
   return "Poor performance. Immediate consultation with teachers and parents is required.";
 }
 
-async function getSchoolSettings() {
-  try {
-    const { rows } = await pool.query('SELECT * FROM school_settings WHERE id = 1');
-    return rows[0] || {
-      school_name: 'ResultPro Academy',
-      school_address: '',
-      school_phone: '',
-      school_email: '',
-      logo_url: '',
-      motto: ''
-    };
-  } catch (err) {
-    console.error('Failed to fetch school settings:', err);
-    return { school_name: 'ResultPro Academy' };
-  }
-}
 
-async function getActiveTermSession() {
-  try {
-    const { rows } = await pool.query(
-      'SELECT current_term, current_session FROM school_settings ORDER BY id DESC LIMIT 1'
-    );
-    if (rows.length === 0) return { term: 'First Term', session: '2026/2027' };
-    return {
-      term: rows[0].current_term || 'First Term',
-      session: rows[0].current_session || '2026/2027'
-    };
-  } catch (err) {
-    console.error('Failed to fetch active term/session:', err);
-    return { term: 'First Term', session: '2026/2027' };
-  }
-}
 
 // Public — used by student.html to prefill the form with the exam office's
 // active term and session, so students land on the right default without
 // having to remember what term the school is in.
 router.get('/active-session', async (req, res) => {
   try {
-    const active = await getActiveTermSession();
-    res.json(active);
+    const { term, session, configured } = await getActiveTermSession(pool, req.query.school_id);
+    res.json({ term, session, configured });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load active session' });
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', loginProtection((req) => `${req.body && req.body.school_code}|${req.body && req.body.admission_no}`), async (req, res) => {
   const { admission_no, surname, school_code } = req.body;
   
-  if (!admission_no || !surname) {
+  if (!admission_no || !surname || typeof admission_no !== 'string' || typeof surname !== 'string') {
     return res.status(400).json({ error: 'admission_no and surname are required' });
+  }
+  if (surname.trim().length < 2) {
+    return res.status(400).json({ error: 'Please type your full surname.' });
   }
   if (!school_code) {
     return res.status(400).json({ error: 'School Code is required' });
@@ -79,26 +58,36 @@ router.post('/login', async (req, res) => {
 
     // 2. Find the student IN THAT SCHOOL
     const { rows } = await pool.query(
+      // The surname must match the whole surname, or one whole part of a double-barrelled one
+      // (e.g. "Adebayo" for "Adebayo-Williams"). It used to match any piece of text, so typing
+      // a single letter was enough to get in.
       `SELECT id, surname, first_name, middle_name, admission_no, class, photo_url FROM students
-       WHERE admission_no = $1 AND surname ILIKE $2 AND school_id = $3`,
-      [admission_no.trim(), `%${surname.trim()}%`, school.id]
+       WHERE lower(admission_no) = lower($1) AND school_id = $3
+         AND ( lower(btrim(surname)) = lower($2)
+               OR lower($2) = ANY (regexp_split_to_array(lower(btrim(surname)), '[[:space:]-]+')) )`,
+      [admission_no.trim(), surname.trim(), school.id]
     );
 
     if (rows.length === 0) {
       return res.status(404).json({ error: 'No matching student found for this school' });
     }
 
-    res.json({ student: rows[0] });
+    const token = createToken({ sub: rows[0].id, role: 'student', sid: school.id });
+    res.json({ student: rows[0], token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
   }
 });
 
+// Everything below needs a logged-in student. WHICH student comes from the signed token, never from
+// the request, so one student can no longer read another student's results by changing an id.
+router.use(requireAuth('student'));
+
 // Returns every (term, session) pair that has scores for this student,
 // plus the current active term/session and the release status of each.
 router.get('/available-terms', async (req, res) => {
-  let { student_id } = req.query;
+  let student_id = req.user.id;
   if (!student_id) {
     return res.status(400).json({ error: 'student_id is required' });
   }
@@ -108,14 +97,12 @@ router.get('/available-terms', async (req, res) => {
   }
 
   try {
-    const [studentRes, active] = await Promise.all([
-      pool.query('SELECT id, class FROM students WHERE id = $1', [student_id]),
-      getActiveTermSession()
-    ]);
+    const studentRes = await pool.query('SELECT id, class, school_id FROM students WHERE id = $1', [student_id]);
 
     if (studentRes.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
     }
+    const active = await getActiveTermSession(pool, studentRes.rows[0].school_id);
 
     const { rows } = await pool.query(
       `SELECT DISTINCT term, session
@@ -125,20 +112,29 @@ router.get('/available-terms', async (req, res) => {
       [student_id]
     );
 
+    const releaseRes = await pool.query(
+      'SELECT term, session, result_release_at, midterm_release_at FROM term_settings WHERE school_id = $1',
+      [studentRes.rows[0].school_id]
+    );
+    const releaseByTerm = new Map(
+      releaseRes.rows.map((x) => [`${x.term}|${x.session}`, x])
+    );
+
     const terms = [];
     for (const r of rows) {
-      const settingsRes = await pool.query(
-        'SELECT result_release_at FROM term_settings WHERE term = $1 AND session = $2',
-        [r.term, r.session]
-      );
-      const releaseAt = settingsRes.rows[0]?.result_release_at || null;
+      const rel = releaseByTerm.get(`${r.term}|${r.session}`) || {};
+      const releaseAt = rel.result_release_at || null;
+      const midtermReleaseAt = rel.midterm_release_at || null;
       const isReleased = !releaseAt || new Date(releaseAt) <= new Date();
+      const isMidtermReleased = !midtermReleaseAt || new Date(midtermReleaseAt) <= new Date();
 
       terms.push({
         term: r.term,
         session: r.session,
         is_released: isReleased,
         result_release_at: releaseAt,
+        is_midterm_released: isMidtermReleased,
+        midterm_release_at: midtermReleaseAt,
         is_active: r.term === active.term && r.session === active.session
       });
     }
@@ -154,7 +150,8 @@ router.get('/available-terms', async (req, res) => {
 });
 
 router.get('/midterm-result', async (req, res) => {
-  let { student_id, term, session } = req.query;
+  let { term, session } = req.query;
+  let student_id = req.user.id;
   if (!student_id) {
     return res.status(400).json({ error: 'student_id is required' });
   }
@@ -163,22 +160,35 @@ router.get('/midterm-result', async (req, res) => {
     return res.status(400).json({ error: 'student_id must be a number' });
   }
 
-  if (!term || !session) {
-    const active = await getActiveTermSession();
-    term = term || active.term;
-    session = session || active.session;
-  }
-
   try {
-    const [studentRes, schoolSettings] = await Promise.all([
-      pool.query('SELECT * FROM students WHERE id::integer = $1', [student_id]),
-      getSchoolSettings()
-    ]);
-
+    const studentRes = await pool.query('SELECT * FROM students WHERE id::integer = $1', [student_id]);
     if (studentRes.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
     }
     const student = studentRes.rows[0];
+
+    if (!term || !session) {
+      const active = await getActiveTermSession(pool, student.school_id);
+      term = term || active.term;
+      session = session || active.session;
+    }
+
+    // Mid-term results can be held back until the exam office's release date.
+    const [releaseRes, schoolSettings] = await Promise.all([
+      pool.query(
+        'SELECT midterm_release_at FROM term_settings WHERE term = $1 AND session = $2 AND school_id = $3',
+        [term, session, student.school_id]
+      ),
+      getSchoolProfileOrBlank(pool, student.school_id)
+    ]);
+    const midtermReleaseAt = releaseRes.rows[0]?.midterm_release_at;
+    if (midtermReleaseAt && new Date(midtermReleaseAt) > new Date()) {
+      return res.status(403).json({
+        error: 'Mid-term results have not been released yet',
+        result_release_at: midtermReleaseAt,
+        midterm: true
+      });
+    }
 
     const { rows } = await pool.query(
       `SELECT sub.id AS subject_id, sub.name AS subject_name, 
@@ -221,7 +231,8 @@ router.get('/midterm-result', async (req, res) => {
 });
 
 router.get('/result', async (req, res) => {
-  let { student_id, term, session, pin_code } = req.query;
+  let { term, session, pin_code } = req.query;
+  let student_id = req.user.id;
   if (!student_id) {
     return res.status(400).json({ error: 'student_id is required' });
   }
@@ -233,17 +244,20 @@ router.get('/result', async (req, res) => {
     return res.status(400).json({ error: 'student_id must be a number' });
   }
 
-  if (!term || !session) {
-    const active = await getActiveTermSession();
-    term = term || active.term;
-    session = session || active.session;
-  }
-
   try {
+    const studentSchool = await pool.query('SELECT school_id FROM students WHERE id = $1', [student_id]);
+    const schoolId = studentSchool.rows[0]?.school_id;
+
+    if (!term || !session) {
+      const active = await getActiveTermSession(pool, schoolId);
+      term = term || active.term;
+      session = session || active.session;
+    }
+
     const [settingsRes, feeRes, schoolSettings] = await Promise.all([
-      pool.query('SELECT result_release_at FROM term_settings WHERE term = $1 AND session = $2', [term, session]),
+      pool.query('SELECT result_release_at FROM term_settings WHERE term = $1 AND session = $2 AND school_id = $3', [term, session, schoolId]),
       pool.query('SELECT cleared FROM fee_status WHERE student_id::integer = $1 AND term = $2 AND session = $3', [student_id, term, session]),
-      getSchoolSettings()
+      getSchoolProfileOrBlank(pool, schoolId)
     ]);
 
     const releaseAt = settingsRes.rows[0]?.result_release_at;
@@ -261,7 +275,18 @@ router.get('/result', async (req, res) => {
       });
     }
 
-        // 1. We need to find the student's school_id first
+    const pinGate = pinGuard.check(String(student_id));
+    if (pinGate.blocked) {
+      const minutes = Math.max(1, Math.ceil(pinGate.retryAfterSec / 60));
+      res.set('Retry-After', String(pinGate.retryAfterSec));
+      return res.status(429).json({
+        error: `Too many wrong PIN attempts. Please wait ${minutes} minute${minutes === 1 ? '' : 's'} and try again.`,
+        code: 'RATE_LIMIT',
+        retry_after_seconds: pinGate.retryAfterSec
+      });
+    }
+
+    // 1. We need to find the student's school_id first
     const studentSchoolRes = await pool.query('SELECT school_id FROM students WHERE id::integer = $1', [student_id]);
     if (studentSchoolRes.rows.length === 0) return res.status(404).json({ error: 'Student not found' });
     const studentSchoolId = studentSchoolRes.rows[0].school_id;
@@ -280,7 +305,10 @@ router.get('/result', async (req, res) => {
       [pin_code, student_id, studentSchoolId]
     );
 
+    if (pinUpdateRes.rows.length > 0) pinGuard.reset(String(student_id));
+
     if (pinUpdateRes.rows.length === 0) {
+      pinGuard.fail(String(student_id));
       const pinCheckRes = await pool.query('SELECT * FROM result_pins WHERE code = $1', [pin_code]);
       if (pinCheckRes.rows.length === 0) {
         return res.status(403).json({ error: 'Invalid PIN. Please check the code and try again.' });

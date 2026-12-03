@@ -714,6 +714,7 @@
     }
   }
 </style>
+<script src="/auth-client.js"></script>
 </head>
 <!-- PWA BACK BUTTON -->
 <style>
@@ -971,20 +972,30 @@
     <!-- TERM SETTINGS / DEADLINES -->
     <div id="tab-termSettings" style="display:none;">
       <p class="section-title">Deadlines &amp; result release</p>
+      <p class="empty-note" id="tsActiveHint" style="text-align:left; padding:0 0 10px;"></p>
       <div class="add-form">
         <div><label>Term</label>
           <select id="tsTerm" onchange="loadTermSettings()">
             <option>First Term</option><option>Second Term</option><option>Third Term</option>
           </select>
         </div>
-        <div><label>Session</label><input type="text" id="tsSession" value="2026/2027" onchange="loadTermSettings()" /></div>
+        <div><label>Session</label><input type="text" id="tsSession" value="" placeholder="e.g. 2026/2027" onchange="loadTermSettings()" /></div>
         <div></div>
       </div>
 
-      <label for="tsTeacherDeadline">Teachers must submit scores by</label>
+      <p class="section-title" style="font-size:13px; margin:4px 0 8px;">Mid-term</p>
+      <label for="tsMidtermDeadline">Teachers must submit MID-TERM scores by</label>
+      <input type="datetime-local" id="tsMidtermDeadline" style="margin-bottom:4px;" />
+      <p class="empty-note" style="text-align:left; padding:0 0 12px; font-size:12px;">Leave empty to use the full-term deadline.</p>
+
+      <label for="tsMidtermRelease">Students can view MID-TERM results from</label>
+      <input type="datetime-local" id="tsMidtermRelease" style="margin-bottom:18px;" />
+
+      <p class="section-title" style="font-size:13px; margin:4px 0 8px;">Full term</p>
+      <label for="tsTeacherDeadline">Teachers must submit FULL-TERM scores by</label>
       <input type="datetime-local" id="tsTeacherDeadline" style="margin-bottom:14px;" />
 
-      <label for="tsResultRelease">Students can view results from</label>
+      <label for="tsResultRelease">Students can view FULL-TERM results from</label>
       <input type="datetime-local" id="tsResultRelease" style="margin-bottom:16px;" />
 
       <button class="primary" onclick="saveTermSettings()">Save dates</button>
@@ -1006,13 +1017,14 @@
     <!-- FEES -->
     <div id="tab-fees" style="display:none;">
       <p class="section-title">Fee clearance</p>
+      <p class="empty-note" id="feeActiveHint" style="text-align:left; padding:0 0 10px;"></p>
       <div class="add-form">
         <div><label>Term</label>
           <select id="feeTerm" onchange="searchFeeStatus()">
             <option>First Term</option><option>Second Term</option><option>Third Term</option>
           </select>
         </div>
-        <div><label>Session</label><input type="text" id="feeSession" value="2026/2027" onchange="searchFeeStatus()" /></div>
+        <div><label>Session</label><input type="text" id="feeSession" value="" placeholder="e.g. 2026/2027" onchange="searchFeeStatus()" /></div>
         <div></div>
       </div>
       <div class="add-form" style="border-bottom:none; padding-bottom:0; margin-bottom:14px;">
@@ -1129,6 +1141,25 @@
 
 <script>
   const API_BASE = window.location.origin;
+
+  // fetch() that gives up after `ms` milliseconds, so a slow or dead connection shows an
+  // error message instead of leaving the screen stuck. Several exam-office screens
+  // (reset/delete teacher, load/save the active session) call this; it was never defined,
+  // so every one of them failed with "fetchWithTimeout is not defined".
+  async function fetchWithTimeout(url, options = {}, ms = 20000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        throw new Error('The request took too long. Check your internet connection and try again.');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
     // Auto-read school code from the Gateway URL
   const urlParams = new URLSearchParams(window.location.search);
   const urlSchoolCode = urlParams.get('school');
@@ -1385,6 +1416,7 @@
       if (!res.ok) throw new Error(data.error || 'Login failed');
 
       officer = data.officer;
+      loginPasswordMemory = password;
       sessionStorage.setItem('resultpro_school_id', data.school.id);
       sessionStorage.setItem('resultpro_officer', JSON.stringify(officer));
       boot();
@@ -1396,6 +1428,7 @@
   
   function logout() {
     if (window.__officerGreetingTimer) clearInterval(window.__officerGreetingTimer);
+    if (window.ResultProAuth) ResultProAuth.clear();
     sessionStorage.removeItem('resultpro_officer');
     sessionStorage.removeItem('resultpro_school_id');
     officer = null;
@@ -1419,6 +1452,7 @@
     if (window.__officerGreetingTimer) clearInterval(window.__officerGreetingTimer);
     window.__officerGreetingTimer = setInterval(updateOfficerGreeting, 60000);
     await refreshAll();
+    if (officer && officer.must_change_password && typeof openPasswordModal === 'function') openPasswordModal(true);
   }
 
   /* ============ TAB SWITCH ============ */
@@ -1444,15 +1478,16 @@
     document.getElementById('currentTabLabel').textContent = label;
     document.getElementById('tabMenu').classList.remove('open');
     document.getElementById('hamburgerBtn').setAttribute('aria-expanded', 'false');
-    if (tab === 'termSettings') loadTermSettings();
-    if (tab === 'fees') searchFeeStatus();
+    if (tab === 'termSettings') prefillTermInputs().then(() => loadTermSettings());
+    if (tab === 'fees') prefillTermInputs().then(() => searchFeeStatus());
     if (tab === 'pins') searchOfficePins();
     if (tab === 'activeSession') loadActiveSchoolSettings();
     if (tab === 'settings') loadSchoolSettings();
   }
 
   /* ============ LOAD ============ */
-  const getSchoolId = () => sessionStorage.getItem('resultpro_school_id');
+  // A function declaration (not const) so it already exists when the saved login is restored at page load.
+  function getSchoolId() { return sessionStorage.getItem('resultpro_school_id'); }
   
   async function refreshAll() {
     await Promise.all([loadStudents(), loadSubjects(), loadTeachers(), loadClasses()]);
@@ -1826,8 +1861,10 @@
     } catch (err) { showToast(err.message || 'Could not add teacher.'); }
   }
   async function resetTeacherPassword(id) {
-    if (!confirm('Are you sure you want to reset this teacher\'s password to "password123"?')) return;
-    
+    const t = (cache.teachers || []).find(x => x.id === id);
+    const who = t ? t.name : 'this teacher';
+    if (!confirm(`Reset the password for ${who}? A new temporary password will be created, and they must choose their own at next login.`)) return;
+
     try {
       const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/teachers/${id}/reset-password`, {
         method: 'PUT',
@@ -1836,10 +1873,49 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      showToast(data.message);
+      showTempPassword(who, data.temporary_password);
     } catch (err) {
       showToast(err.message || 'Could not reset password.');
     }
+  }
+
+  // Shows a one-time password in a dialog. Built with textContent so nothing typed
+  // by a user can be interpreted as HTML.
+  function showTempPassword(who, password) {
+    const old = document.getElementById('tempPasswordDialog');
+    if (old) old.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'tempPasswordDialog';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--card);width:100%;max-width:420px;border-radius:16px;padding:24px;border:1px solid var(--border);box-shadow:0 10px 30px rgba(0,0,0,.2);';
+    const title = document.createElement('h3');
+    title.textContent = 'Temporary password';
+    title.style.cssText = 'margin:0 0 6px;color:var(--text);';
+    const sub = document.createElement('p');
+    sub.textContent = `Give this to ${who}. It is shown only once, and they will be asked to choose a new password when they log in.`;
+    sub.style.cssText = 'margin:0 0 14px;font-size:13px;color:var(--text-soft);';
+    const pw = document.createElement('div');
+    pw.textContent = password;
+    pw.style.cssText = 'font-family:monospace;font-size:24px;font-weight:800;letter-spacing:2px;text-align:center;padding:14px;border:1px dashed var(--border);border-radius:10px;background:var(--surface-soft);color:var(--text);user-select:all;margin-bottom:14px;';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;';
+    const copy = document.createElement('button');
+    copy.textContent = 'Copy';
+    copy.className = 'primary';
+    copy.style.flex = '1';
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(password); copy.textContent = 'Copied'; }
+      catch (e) { copy.textContent = 'Select it and copy'; }
+    };
+    const done = document.createElement('button');
+    done.textContent = 'Done';
+    done.style.flex = '1';
+    done.onclick = () => overlay.remove();
+    row.append(copy, done);
+    box.append(title, sub, pw, row);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
   }
     function startEditTeacher(id) {
     // Find the teacher in the cached list
@@ -2129,6 +2205,75 @@
     } catch (err) { showToast(err.message || 'Could not update status.'); }
   }
 
+  /* ============ CURRENT TERM FOR THE DEADLINE & FEE TABS ============ */
+  // These two tabs start on the school's current term and session (set in the
+  // Active Session tab) so the exam officer never has to retype them. If the officer
+  // deliberately picks another term, that choice is kept until the active term changes.
+  let activeTermSession = null;   // { term, session, configured }
+  const touchedPairs = new Set();
+  const TERM_PAIRS = {
+    ts:  { term: 'tsTerm',  session: 'tsSession',  hint: 'tsActiveHint'  },
+    fee: { term: 'feeTerm', session: 'feeSession', hint: 'feeActiveHint' }
+  };
+
+  async function fetchActiveTermSession() {
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/settings?school_id=${getSchoolId()}`);
+      const data = await res.json();
+      if (data.settings) {
+        activeTermSession = {
+          term: data.settings.current_term,
+          session: data.settings.current_session,
+          configured: data.settings.configured !== false
+        };
+      }
+    } catch (err) { console.error('Could not load the current term:', err); }
+    return activeTermSession;
+  }
+
+  function updateTermHint(key) {
+    const p = TERM_PAIRS[key];
+    const hint = document.getElementById(p.hint);
+    if (!hint || !activeTermSession) return;
+    const a = activeTermSession;
+    const term = document.getElementById(p.term).value;
+    const session = document.getElementById(p.session).value.trim();
+    if (!a.configured) {
+      hint.textContent = 'The current term has not been set yet. Set it in the Active Session tab.';
+    } else if (term === a.term && session === a.session) {
+      hint.textContent = `Current term: ${a.term}, ${a.session}.`;
+    } else {
+      hint.textContent = `Current term is ${a.term}, ${a.session}. You are looking at a different term.`;
+    }
+  }
+
+  // force = true overwrites what the officer picked (used after the active term is changed)
+  function applyActiveToInputs(force) {
+    if (!activeTermSession) return;
+    Object.keys(TERM_PAIRS).forEach((key) => {
+      const p = TERM_PAIRS[key];
+      if (force || !touchedPairs.has(key)) {
+        document.getElementById(p.term).value = activeTermSession.term;
+        document.getElementById(p.session).value = activeTermSession.session;
+      }
+      updateTermHint(key);
+    });
+  }
+
+  async function prefillTermInputs() {
+    if (!activeTermSession) await fetchActiveTermSession();
+    applyActiveToInputs(false);
+  }
+
+  Object.keys(TERM_PAIRS).forEach((key) => {
+    [TERM_PAIRS[key].term, TERM_PAIRS[key].session].forEach((id) => {
+      document.getElementById(id).addEventListener('change', () => {
+        touchedPairs.add(key);
+        updateTermHint(key);
+      });
+    });
+  });
+
   /* ============ ACTIVE SESSION ============ */
   async function loadActiveSchoolSettings() {
     try {
@@ -2136,7 +2281,8 @@
       const data = await res.json();
       if (data.settings) {
         document.getElementById('activeTermInput').value = data.settings.current_term || 'First Term';
-        document.getElementById('activeSessionInput').value = data.settings.current_session || '2026/2027';
+        document.getElementById('activeSessionInput').value = data.settings.current_session || '';
+        activeTermSession = { term: data.settings.current_term, session: data.settings.current_session, configured: data.settings.configured !== false };
       }
     } catch (err) { console.error('Failed to load active settings:', err); }
   }
@@ -2156,11 +2302,17 @@
       
       showToast('Active term and session updated successfully!');
       
-      // THIS IS THE MISSING PIECE - Sync the deadline and fee tabs
-      document.getElementById('tsTerm').value = current_term;
-      document.getElementById('tsSession').value = current_session;
-      document.getElementById('feeTerm').value = current_term;
-      document.getElementById('feeSession').value = current_session;
+      // Use what the server saved (it may have tidied the session, e.g. 2026-2027 -> 2026/2027)
+      // and move the Deadline and Fee tabs onto the new current term.
+      const savedSettings = data.settings || {};
+      activeTermSession = {
+        term: savedSettings.current_term || current_term,
+        session: savedSettings.current_session || current_session,
+        configured: true
+      };
+      document.getElementById('activeSessionInput').value = activeTermSession.session;
+      touchedPairs.clear();
+      applyActiveToInputs(true);
       
     } catch (err) { 
       showToast(err.message || 'Could not save active settings.'); 
@@ -2223,8 +2375,10 @@
       const s = data.settings || {};
       document.getElementById('tsTeacherDeadline').value = s.teacher_deadline ? toDatetimeLocal(s.teacher_deadline.endsWith('Z') || s.teacher_deadline.includes('+') ? s.teacher_deadline : s.teacher_deadline + 'Z') : '';
       document.getElementById('tsResultRelease').value = s.result_release_at ? toDatetimeLocal(s.result_release_at.endsWith('Z') || s.result_release_at.includes('+') ? s.result_release_at : s.result_release_at + 'Z') : '';
+      document.getElementById('tsMidtermDeadline').value = s.midterm_deadline ? toDatetimeLocal(s.midterm_deadline.endsWith('Z') || s.midterm_deadline.includes('+') ? s.midterm_deadline : s.midterm_deadline + 'Z') : '';
+      document.getElementById('tsMidtermRelease').value = s.midterm_release_at ? toDatetimeLocal(s.midterm_release_at.endsWith('Z') || s.midterm_release_at.includes('+') ? s.midterm_release_at : s.midterm_release_at + 'Z') : '';
       const info = document.getElementById('tsCurrentInfo');
-      info.textContent = (!s.teacher_deadline && !s.result_release_at)
+      info.textContent = (!s.teacher_deadline && !s.result_release_at && !s.midterm_release_at && !s.midterm_deadline)
         ? 'No dates set yet for this term — students can view results anytime, teachers have no deadline shown.'
         : 'These dates are live — students and teachers will see live countdowns based on what you save here.';
     } catch (err) { showToast('Could not load current settings.'); }
@@ -2318,15 +2472,19 @@
     const session = document.getElementById('tsSession').value.trim();
     const teacherDeadlineVal = document.getElementById('tsTeacherDeadline').value;
     const resultReleaseVal = document.getElementById('tsResultRelease').value;
+    const midtermReleaseVal = document.getElementById('tsMidtermRelease').value;
+    const midtermDeadlineVal = document.getElementById('tsMidtermDeadline').value;
 
     if (!session) return showToast('Enter a session.');
 
     const teacherDeadline = teacherDeadlineVal ? new Date(teacherDeadlineVal) : null;
     const resultRelease = resultReleaseVal ? new Date(resultReleaseVal) : null;
+    const midtermRelease = midtermReleaseVal ? new Date(midtermReleaseVal) : null;
+    const midtermDeadline = midtermDeadlineVal ? new Date(midtermDeadlineVal) : null;
 
     // Client-side validation: release must be strictly after deadline
     if (teacherDeadline && resultRelease && resultRelease <= teacherDeadline) {
-      showToast('Result release date must be AFTER the teacher submission deadline.');
+      showToast('Full-term release date must be AFTER the full-term submission deadline.');
       // Highlight both fields briefly
       ['tsTeacherDeadline', 'tsResultRelease'].forEach(id => {
         const el = document.getElementById(id);
@@ -2342,6 +2500,19 @@
       return;
     }
 
+    if (midtermDeadline && midtermRelease && midtermRelease <= midtermDeadline) {
+      showToast('Mid-term release date must be AFTER the mid-term submission deadline.');
+      ['tsMidtermDeadline', 'tsMidtermRelease'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.style.borderColor = 'var(--fail)';
+          el.style.boxShadow = '0 0 0 3px rgba(185,56,56,.12)';
+          setTimeout(() => { el.style.borderColor = ''; el.style.boxShadow = ''; }, 2500);
+        }
+      });
+      return;
+    }
+
     try {
             const res = await fetch(`${API_BASE}/api/term-settings`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2349,6 +2520,8 @@
           term, session, school_id: getSchoolId(),
           teacher_deadline: teacherDeadline ? teacherDeadline.toISOString() : null,
           result_release_at: resultRelease ? resultRelease.toISOString() : null,
+          midterm_release_at: midtermRelease ? midtermRelease.toISOString() : null,
+          midterm_deadline: midtermDeadline ? midtermDeadline.toISOString() : null,
         }),
       });
       const data = await res.json();
@@ -2364,6 +2537,7 @@
 <div id="passwordModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 9999; align-items: center; justify-content: center; padding: 20px;">
   <div style="background: var(--card); width: 100%; max-width: 400px; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); border: 1px solid var(--border);">
     <h3 style="margin: 0 0 16px; font-family: 'Baloo 2', sans-serif; color: var(--text);">Change Password</h3>
+    <p id="pwForcedNote" style="display:none; margin:0 0 14px; padding:10px 12px; border-radius:8px; background:#fff4d1; color:#5c3f00; font-size:13px; font-weight:700;">You signed in with a temporary password. Please choose a new password to continue.</p>
     
     <label style="font-size: 11px; font-weight: 800; color: var(--text-soft); text-transform: uppercase;">Current Password</label>
     <input type="password" id="currentPass" style="width: 100%; margin-bottom: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text);" />
@@ -2375,18 +2549,30 @@
     <input type="password" id="confirmPass" style="width: 100%; margin-bottom: 20px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text);" />
     
     <div style="display: flex; gap: 10px;">
-      <button onclick="document.getElementById('passwordModal').style.display='none'" style="flex: 1; padding: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; cursor: pointer; font-weight: bold;">Cancel</button>
+      <button id="pwCancelBtn" onclick="document.getElementById('passwordModal').style.display='none'" style="flex: 1; padding: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; cursor: pointer; font-weight: bold;">Cancel</button>
       <button onclick="submitPasswordChange()" class="primary" style="flex: 1; padding: 10px; border-radius: 8px; cursor: pointer; font-weight: bold;">Save</button>
     </div>
   </div>
 </div>
 
 <script>
-  function openPasswordModal() {
+  // Kept only from login to the forced password change, so the temporary password is not asked for twice.
+  var loginPasswordMemory = '';
+  var passwordChangeForced = false;
+
+  function openPasswordModal(forced) {
+    const isForced = forced === true;
+    passwordChangeForced = isForced;
     document.getElementById('passwordModal').style.display = 'flex';
-    document.getElementById('currentPass').value = '';
+    const cur = document.getElementById('currentPass');
+    const hideCurrent = isForced && !!loginPasswordMemory;
+    cur.value = hideCurrent ? loginPasswordMemory : '';
     document.getElementById('newPass').value = '';
     document.getElementById('confirmPass').value = '';
+    cur.style.display = hideCurrent ? 'none' : '';
+    if (cur.previousElementSibling) cur.previousElementSibling.style.display = hideCurrent ? 'none' : '';
+    document.getElementById('pwForcedNote').style.display = isForced ? 'block' : 'none';
+    document.getElementById('pwCancelBtn').style.display = isForced ? 'none' : '';
   }
 
   async function submitPasswordChange() {
@@ -2396,23 +2582,28 @@
 
     if (!currentPass || !newPass || !confirmPass) return showToast('Please fill all fields.');
     if (newPass !== confirmPass) return showToast('New passwords do not match.');
-    if (newPass.length < 6) return showToast('New password must be at least 6 characters.');
+    if (newPass.length < 8) return showToast('New password must be at least 8 characters.');
+    if (newPass === currentPass) return showToast('New password must be different from the current one.');
 
     try {
       const res = await fetch(`${API_BASE}/api/exam-office/change-password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          officer_id: officer.id, 
-          current_password: currentPass, 
-          new_password: newPass 
-        }),
+        body: JSON.stringify({ current_password: currentPass, new_password: newPass }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      
+
       showToast('Password changed successfully!');
       document.getElementById('passwordModal').style.display = 'none';
+      document.getElementById('currentPass').style.display = '';
+      if (document.getElementById('currentPass').previousElementSibling) document.getElementById('currentPass').previousElementSibling.style.display = '';
+      loginPasswordMemory = '';
+      passwordChangeForced = false;
+      if (officer && officer.must_change_password) {
+        officer.must_change_password = false;
+        sessionStorage.setItem('resultpro_officer', JSON.stringify(officer));
+      }
     } catch (err) {
       showToast(err.message || 'Failed to change password.');
     }

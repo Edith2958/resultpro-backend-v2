@@ -1,5 +1,9 @@
 const express = require('express');
+const { checkNewPassword } = require('../utils/passwords');
+const { requireAuth, createToken, passwordVersion, invalidatePrincipal } = require('../utils/auth');
+const { loginProtection } = require('../utils/rateLimit');
 const router = express.Router();
+const { getActiveTermSession } = require('../utils/activeTerm');
 const pool = require('../db/pool');
 const { getGrade, getMidTermRemark } = require('../utils/grading');
 const bcrypt = require('bcrypt');
@@ -21,27 +25,22 @@ function parseScore(val, maxLimit, fieldName) {
 // GET active session and term set by the Exam Office
 router.get('/active-session', async (req, res) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT current_session AS session, current_term AS term FROM school_settings LIMIT 1`
-    );
-    if (rows.length === 0) {
-      return res.json({ session: '2026/2027', term: 'First Term' });
-    }
-    res.json(rows[0]);
+    const { term, session, configured } = await getActiveTermSession(pool, req.query.school_id);
+    res.json({ term, session, configured });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to fetch active session and term' });
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', loginProtection((req) => req.body && req.body.email), async (req, res) => {
   const { email, password, school_code } = req.body;
   
   if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
   if (!school_code) return res.status(400).json({ error: 'School Code is required' });
 
   try {
-    const schoolRes = await pool.query('SELECT id, status FROM schools WHERE code = $1', [school_code.trim().toUpperCase()]);
+    const schoolRes = await pool.query('SELECT id, status, name FROM schools WHERE code = $1', [school_code.trim().toUpperCase()]);
     if (schoolRes.rows.length === 0) return res.status(404).json({ error: 'Invalid School Code' });
     
     const school = schoolRes.rows[0];
@@ -50,9 +49,9 @@ router.post('/login', async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT id, name, email, password_hash, school_id FROM teachers 
-       WHERE email = $1 AND school_id = $2`,
-      [email, school.id]
+      `SELECT id, name, email, password_hash, school_id, must_change_password FROM teachers
+       WHERE lower(email) = lower($1) AND school_id = $2`,
+      [String(email).trim(), school.id]
     );
     
     if (rows.length === 0) return res.status(401).json({ error: 'Incorrect email or password' });
@@ -61,17 +60,22 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(password, teacher.password_hash);
     if (!isMatch) return res.status(401).json({ error: 'Incorrect email or password' });
 
+    const token = createToken({ sub: teacher.id, role: 'teacher', sid: school.id, pv: passwordVersion(teacher.password_hash) });
     delete teacher.password_hash;
 
-    res.json({ teacher, school: { id: school.id, name: school.name, code: school_code.toUpperCase() } });
+    res.json({ teacher, school: { id: school.id, name: school.name, code: school_code.toUpperCase() }, token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
   }
 });
 
+// Every route below needs a logged-in teacher. Who the teacher is, and which school they are in,
+// comes from the signed token (req.user), never from what the browser sends.
+router.use(requireAuth('teacher'));
+
 router.get('/my-subjects', async (req, res) => {
-  let { teacher_id } = req.query;
+  let teacher_id = req.user.id;
   if (!teacher_id) {
     return res.status(400).json({ error: 'teacher_id is required' });
   }
@@ -107,15 +111,38 @@ async function isAssigned(teacherId, className, subjectId) {
   return rows.length > 0;
 }
 
-async function checkDeadlineAllowsSave(teacherId, className, term, session) {
+// Returns the student ids in a score upload that are NOT in this class of this school.
+async function findStudentsOutsideClass(scores, className, schoolId) {
+  const ids = [...new Set(scores.map((s) => parseInt(s && s.student_id, 10)))];
+  if (ids.length === 0) return [];
+  if (ids.some((id) => Number.isNaN(id))) return ids;
+  const { rows } = await pool.query(
+    'SELECT id FROM students WHERE school_id = $1 AND class = $2 AND id = ANY($3::int[])',
+    [schoolId, className, ids]
+  );
+  const found = new Set(rows.map((r) => r.id));
+  return ids.filter((id) => !found.has(id));
+}
+
+// kind = 'midterm' or 'full'. Mid-term scores use the school's mid-term deadline; if no
+// mid-term deadline has been set they follow the full-term one (the old behaviour).
+async function checkDeadlineAllowsSave(teacherId, className, term, session, kind) {
   const tId = parseInt(teacherId, 10);
   if (isNaN(tId)) return 'Invalid teacher ID.';
 
+  // Look up the deadline of THIS teacher's school. (Without the school filter this
+  // picked up whichever school's row came first for the same term/session.)
   const settingsRes = await pool.query(
-    'SELECT teacher_deadline FROM term_settings WHERE term = $1 AND session = $2',
-    [term, session]
+    `SELECT ts.teacher_deadline, ts.midterm_deadline
+       FROM term_settings ts
+       JOIN teachers t ON t.school_id = ts.school_id
+      WHERE t.id = $3 AND ts.term = $1 AND ts.session = $2`,
+    [term, session, tId]
   );
-  const deadline = settingsRes.rows[0]?.teacher_deadline;
+  const row = settingsRes.rows[0] || {};
+  const deadline = kind === 'midterm'
+    ? (row.midterm_deadline || row.teacher_deadline)
+    : row.teacher_deadline;
   if (!deadline || new Date(deadline) > new Date()) {
     return null;
   }
@@ -132,7 +159,8 @@ async function checkDeadlineAllowsSave(teacherId, className, term, session) {
 }
 
 router.get('/roster', async (req, res) => {
-  let { class: className, subject_id, term, session, teacher_id } = req.query;
+  let { class: className, subject_id, term, session } = req.query;
+  let teacher_id = req.user.id;
   if (!className || !subject_id || !term || !session || !teacher_id) {
     return res.status(400).json({ error: 'class, subject_id, term, session and teacher_id are required' });
   }
@@ -155,9 +183,9 @@ router.get('/roster', async (req, res) => {
        LEFT JOIN student_term_enrollments ste ON ste.student_id = s.id AND ste.term = $3 AND ste.session = $4
        LEFT JOIN mid_term_results m
          ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
-       WHERE s.class = $1
+       WHERE s.class = $1 AND s.school_id = $5
        ORDER BY s.surname ASC`,
-      [className, subject_id, term, session]
+      [className, subject_id, term, session, req.user.school_id]
     );
 
     const roster = rows.map((r) => {
@@ -186,7 +214,8 @@ router.get('/roster', async (req, res) => {
 });
 
 router.post('/midterm-scores', async (req, res) => {
-  let { teacher_id, class: className, subject_id, term, session, scores } = req.body;
+  let { class: className, subject_id, term, session, scores } = req.body;
+  let teacher_id = req.user.id;
   if (!className || !subject_id || !term || !session || !teacher_id || !Array.isArray(scores)) {
     return res.status(400).json({ error: 'class, subject_id, term, session, teacher_id and scores[] are required' });
   }
@@ -196,13 +225,24 @@ router.post('/midterm-scores', async (req, res) => {
     return res.status(400).json({ error: 'teacher_id and subject_id must be numbers' });
   }
 
-  if (!(await isAssigned(teacher_id, className, subject_id))) {
-    return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
-  }
+  try {
+    if (!(await isAssigned(teacher_id, className, subject_id))) {
+      return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
+    }
 
-  const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session);
-  if (deadlineError) {
-    return res.status(403).json({ error: deadlineError, deadline_passed: true });
+    // Every student in the upload must really be in this class of YOUR school.
+    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id);
+    if (strangers.length > 0) {
+      return res.status(400).json({ error: 'Some of these students are not in this class.' });
+    }
+
+    const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session, 'midterm');
+    if (deadlineError) {
+      return res.status(403).json({ error: deadlineError, deadline_passed: true });
+    }
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'Could not check your permissions. Please try again.' });
   }
 
   const client = await pool.connect();
@@ -256,7 +296,8 @@ router.post('/midterm-scores', async (req, res) => {
 });
 
 router.get('/fullterm-roster', async (req, res) => {
-  let { class: className, subject_id, term, session, teacher_id } = req.query;
+  let { class: className, subject_id, term, session } = req.query;
+  let teacher_id = req.user.id;
   if (!className || !subject_id || !term || !session || !teacher_id) {
     return res.status(400).json({ error: 'class, subject_id, term, session and teacher_id are required' });
   }
@@ -282,9 +323,9 @@ router.get('/fullterm-roster', async (req, res) => {
          ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
        LEFT JOIN results r
          ON r.student_id = s.id AND r.subject_id = $2 AND r.term = $3 AND r.session = $4
-       WHERE s.class = $1
+       WHERE s.class = $1 AND s.school_id = $5
        ORDER BY s.surname ASC`,
-      [className, subject_id, term, session]
+      [className, subject_id, term, session, req.user.school_id]
     );
 
     const roster = rows.map((r) => {
@@ -324,7 +365,8 @@ router.get('/fullterm-roster', async (req, res) => {
 });
 
 router.post('/fullterm-scores', async (req, res) => {
-  let { teacher_id, class: className, subject_id, term, session, scores } = req.body;
+  let { class: className, subject_id, term, session, scores } = req.body;
+  let teacher_id = req.user.id;
   if (!className || !subject_id || !term || !session || !teacher_id || !Array.isArray(scores)) {
     return res.status(400).json({ error: 'class, subject_id, term, session, teacher_id and scores[] are required' });
   }
@@ -334,13 +376,24 @@ router.post('/fullterm-scores', async (req, res) => {
     return res.status(400).json({ error: 'teacher_id and subject_id must be numbers' });
   }
 
-  if (!(await isAssigned(teacher_id, className, subject_id))) {
-    return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
-  }
+  try {
+    if (!(await isAssigned(teacher_id, className, subject_id))) {
+      return res.status(403).json({ error: 'You are not assigned to this subject for this class' });
+    }
 
-  const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session);
-  if (deadlineError) {
-    return res.status(403).json({ error: deadlineError, deadline_passed: true });
+    // Every student in the upload must really be in this class of YOUR school.
+    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id);
+    if (strangers.length > 0) {
+      return res.status(400).json({ error: 'Some of these students are not in this class.' });
+    }
+
+    const deadlineError = await checkDeadlineAllowsSave(teacher_id, className, term, session, 'full');
+    if (deadlineError) {
+      return res.status(403).json({ error: deadlineError, deadline_passed: true });
+    }
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'Could not check your permissions. Please try again.' });
   }
 
   const client = await pool.connect();
@@ -397,9 +450,10 @@ router.post('/fullterm-scores', async (req, res) => {
 // CHANGE PASSWORD
 // ==========================================
 router.put('/change-password', async (req, res) => {
-  const { teacher_id, current_password, new_password } = req.body;
+  const { current_password, new_password } = req.body;
+  const teacher_id = req.user.id;
   
-  if (!teacher_id || !current_password || !new_password) {
+  if (!current_password || !new_password) {
     return res.status(400).json({ error: 'All fields are required' });
   }
 
@@ -411,14 +465,20 @@ router.put('/change-password', async (req, res) => {
     const isMatch = await bcrypt.compare(current_password, rows[0].password_hash);
     if (!isMatch) return res.status(401).json({ error: 'Current password is incorrect' });
 
+    const passwordProblem = checkNewPassword(new_password, current_password);
+    if (passwordProblem) return res.status(400).json({ error: passwordProblem });
+
     // Hash new password
     const salt = await bcrypt.genSalt(10);
     const newHash = await bcrypt.hash(new_password, salt);
 
     // Save
-    await pool.query('UPDATE teachers SET password_hash = $1 WHERE id = $2', [newHash, teacher_id]);
+    await pool.query('UPDATE teachers SET password_hash = $1, must_change_password = false WHERE id = $2', [newHash, teacher_id]);
     
-    res.json({ success: true, message: 'Password updated successfully' });
+    invalidatePrincipal('teacher', teacher_id);
+    // The old token carried the old password fingerprint, so send a fresh one.
+    const token = createToken({ sub: teacher_id, role: 'teacher', sid: req.user.school_id, pv: passwordVersion(newHash) });
+    res.json({ success: true, message: 'Password updated successfully', token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to change password' });

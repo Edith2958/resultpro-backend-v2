@@ -1,6 +1,10 @@
 const bcrypt = require('bcrypt');
+const { generateTempPassword, checkNewPassword } = require('../utils/passwords');
 const express = require('express');
 const router = express.Router();
+const { requireAuth, createToken, passwordVersion, invalidatePrincipal } = require('../utils/auth');
+const { loginProtection } = require('../utils/rateLimit');
+const { getActiveTermSession, normalizeSession, normalizeTerm } = require('../utils/activeTerm');
 const pool = require('../db/pool');
 const multer = require('multer');
 const XLSX = require('xlsx');
@@ -17,7 +21,7 @@ function friendlyDeleteError(err, whatYoureDeleting) {
 // ==========================================
 // LOGIN & SETTINGS
 // ==========================================
-router.post('/login', async (req, res) => {
+router.post('/login', loginProtection((req) => req.body && req.body.email), async (req, res) => {
   const { email, password, school_code } = req.body;
   
   if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
@@ -33,9 +37,9 @@ router.post('/login', async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT id, name, email, password_hash, school_id FROM exam_officers 
-       WHERE email = $1 AND school_id = $2`,
-      [email, school.id]
+      `SELECT id, name, email, password_hash, school_id, must_change_password FROM exam_officers
+       WHERE lower(email) = lower($1) AND school_id = $2`,
+      [String(email).trim(), school.id]
     );
     
     if (rows.length === 0) return res.status(401).json({ error: 'Incorrect email or password' });
@@ -44,24 +48,26 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(password, officer.password_hash);
     if (!isMatch) return res.status(401).json({ error: 'Incorrect email or password' });
 
+    const token = createToken({ sub: officer.id, role: 'exam_officer', sid: school.id, pv: passwordVersion(officer.password_hash) });
     delete officer.password_hash;
 
-    res.json({ officer, school: { id: school.id, name: school.name, code: school.code } });
+    res.json({ officer, school: { id: school.id, name: school.name, code: school.code }, token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
   }
 });
 
+// Every route below needs a logged-in exam officer. The school and the officer come from the
+// signed token (req.user), never from what the browser sends.
+router.use(requireAuth('exam_officer'));
+
 router.get('/settings', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
   try {
-    const { rows } = await pool.query('SELECT current_term, current_session FROM school_settings WHERE school_id = $1 ORDER BY id DESC LIMIT 1', [school_id]);
-    if (rows.length === 0) {
-      return res.json({ settings: { current_term: 'First Term', current_session: '2026/2027' } });
-    }
-    res.json({ settings: rows[0] });
+    const { term, session, configured } = await getActiveTermSession(pool, school_id);
+    res.json({ settings: { current_term: term, current_session: session, configured } });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to load school settings' });
@@ -69,9 +75,20 @@ router.get('/settings', async (req, res) => {
 });
 
 router.post('/settings', async (req, res) => {
-  const { current_term, current_session, school_id } = req.body;
-  if (!current_term || !current_session || !school_id) {
+  const school_id = req.user.school_id;
+  if (!req.body.current_term || !req.body.current_session || !school_id) {
     return res.status(400).json({ error: 'current_term, current_session and school_id are required' });
+  }
+  // Only the three real terms and a YYYY/YYYY session are accepted, because results
+  // are stored under these exact text values. "2026-27" or "first term " would
+  // silently split a school's results across different sessions.
+  const current_term = normalizeTerm(req.body.current_term);
+  const current_session = normalizeSession(req.body.current_session);
+  if (!current_term) {
+    return res.status(400).json({ error: 'Term must be First Term, Second Term or Third Term.' });
+  }
+  if (!current_session) {
+    return res.status(400).json({ error: 'Session must look like 2026/2027 (the second year is the first year plus one).' });
   }
   try {
     const checkRes = await pool.query('SELECT id FROM school_settings WHERE school_id = $1 LIMIT 1', [school_id]);
@@ -98,6 +115,7 @@ router.post('/settings', async (req, res) => {
 });
 
 router.post('/term-records', async (req, res) => {
+  const school_id = req.user.school_id;
   let { student_id, term, session, principal_comment } = req.body;
   if (!student_id || !term || !session || !principal_comment) {
     return res.status(400).json({ error: 'student_id, term, session, and principal_comment are required' });
@@ -105,8 +123,9 @@ router.post('/term-records', async (req, res) => {
   student_id = parseInt(student_id, 10);
 
   try {
-    const studentRes = await pool.query('SELECT class FROM students WHERE id = $1', [student_id]);
-    const studentClass = studentRes.rows[0]?.class || null;
+    const studentRes = await pool.query('SELECT class FROM students WHERE id = $1 AND school_id = $2', [student_id, school_id]);
+    if (studentRes.rows.length === 0) return res.status(404).json({ error: 'Student not found in your school' });
+    const studentClass = studentRes.rows[0].class || null;
 
     const { rows } = await pool.query(
       `INSERT INTO term_records (student_id, class, term, session, principal_comment, updated_at)
@@ -127,7 +146,8 @@ router.post('/term-records', async (req, res) => {
 // FEES
 // ==========================================
 router.get('/fee-status', async (req, res) => {
-  const { term, session, class: className, search, page = 1, pageSize = 25, school_id } = req.query;
+  const school_id = req.user.school_id;
+  const { term, session, class: className, search, page = 1, pageSize = 25 } = req.query;
   if (!term || !session || !school_id) {
     return res.status(400).json({ error: 'term, session and school_id are required' });
   }
@@ -175,6 +195,7 @@ router.get('/fee-status', async (req, res) => {
 });
 
 router.post('/fee-status', async (req, res) => {
+  const school_id = req.user.school_id;
   let { student_id, term, session, cleared } = req.body;
   if (!student_id || !term || !session || typeof cleared !== 'boolean') {
     return res.status(400).json({ error: 'student_id, term, session and cleared (true/false) are required' });
@@ -182,6 +203,9 @@ router.post('/fee-status', async (req, res) => {
   student_id = parseInt(student_id, 10);
 
   try {
+    const own = await pool.query('SELECT 1 FROM students WHERE id = $1 AND school_id = $2', [student_id, school_id]);
+    if (own.rows.length === 0) return res.status(404).json({ error: 'Student not found in your school' });
+
     const { rows } = await pool.query(
       `INSERT INTO fee_status (student_id, term, session, cleared, updated_at)
        VALUES ($1, $2, $3, $4, NOW())
@@ -201,7 +225,8 @@ router.post('/fee-status', async (req, res) => {
 // PINS & DEADLINES
 // ==========================================
 router.get('/pins', async (req, res) => {
-  const { status, search, page = 1, pageSize = 25, school_id } = req.query;
+  const school_id = req.user.school_id;
+  const { status, search, page = 1, pageSize = 25 } = req.query;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   const limit = Math.min(Number(pageSize) || 25, 100);
@@ -248,7 +273,8 @@ router.get('/pins', async (req, res) => {
 });
 
 router.get('/deadline-overrides', async (req, res) => {
-  const { term, session, school_id } = req.query;
+  const school_id = req.user.school_id;
+  const { term, session } = req.query;
   if (!term || !session || !school_id) {
     return res.status(400).json({ error: 'term, session and school_id are required' });
   }
@@ -269,6 +295,7 @@ router.get('/deadline-overrides', async (req, res) => {
 });
 
 router.post('/deadline-overrides', async (req, res) => {
+  const school_id = req.user.school_id;
   let { teacher_id, class: className, term, session } = req.body;
   if (!teacher_id || !className || !term || !session) {
     return res.status(400).json({ error: 'teacher_id, class, term and session are required' });
@@ -276,6 +303,9 @@ router.post('/deadline-overrides', async (req, res) => {
   teacher_id = parseInt(teacher_id, 10);
 
   try {
+    const own = await pool.query('SELECT 1 FROM teachers WHERE id = $1 AND school_id = $2', [teacher_id, school_id]);
+    if (own.rows.length === 0) return res.status(404).json({ error: 'Teacher not found in your school' });
+
     const { rows } = await pool.query(
       `INSERT INTO deadline_overrides (teacher_id, class, term, session) VALUES ($1, $2, $3, $4)
        ON CONFLICT (teacher_id, class, term, session) DO NOTHING RETURNING *`,
@@ -289,9 +319,11 @@ router.post('/deadline-overrides', async (req, res) => {
 });
 
 router.delete('/deadline-overrides/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM deadline_overrides WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM deadline_overrides WHERE id = $1 AND teacher_id IN (SELECT id FROM teachers WHERE school_id = $2)', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -303,7 +335,8 @@ router.delete('/deadline-overrides/:id', async (req, res) => {
 // STUDENTS
 // ==========================================
 router.get('/students', async (req, res) => {
-  const { search, class: className, school_id, page = 1, pageSize = 25 } = req.query;
+  const school_id = req.user.school_id;
+  const { search, class: className, page = 1, pageSize = 25 } = req.query;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   const limit = Math.min(Number(pageSize) || 25, 100);
@@ -346,7 +379,8 @@ router.get('/students', async (req, res) => {
 });
 
 router.post('/students', async (req, res) => {
-  let { surname, first_name, middle_name, admission_no, class: className, term, session, school_id } = req.body;
+  const school_id = req.user.school_id;
+  let { surname, first_name, middle_name, admission_no, class: className, term, session } = req.body;
   if (!surname || !first_name || !admission_no || !className || !school_id) {
     return res.status(400).json({ error: 'Missing required fields including school_id' });
   }
@@ -386,10 +420,11 @@ router.post('/students', async (req, res) => {
     }
 
     if (!term || !session) {
-      const settingsRes = await client.query('SELECT current_term, current_session FROM school_settings WHERE school_id = $1 ORDER BY id DESC LIMIT 1', [school_id]);
-      if (settingsRes.rows.length > 0) {
-        term = term || settingsRes.rows[0].current_term;
-        session = session || settingsRes.rows[0].current_session;
+      const active = await getActiveTermSession(client, school_id);
+      // Only fill in from the school's real settings, never from the date-based guess.
+      if (active.configured) {
+        term = term || active.term;
+        session = session || active.session;
       }
     }
 
@@ -418,9 +453,11 @@ router.post('/students', async (req, res) => {
 });
 
 router.delete('/students/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM students WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM students WHERE id = $1 AND school_id = $2', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -429,6 +466,7 @@ router.delete('/students/:id', async (req, res) => {
 });
 
 router.put('/students/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   const { surname, first_name, middle_name, admission_no, class: className } = req.body;
   if (!surname && !first_name && !middle_name && !admission_no && !className) {
@@ -442,7 +480,7 @@ router.put('/students/:id', async (req, res) => {
          middle_name = COALESCE($3, middle_name),
          admission_no = COALESCE($4, admission_no),
          class = COALESCE($5, class)
-       WHERE id = $6
+       WHERE id = $6 AND school_id = $7
        RETURNING id, surname, first_name, middle_name,
                  CONCAT(surname, ' ', first_name, CASE WHEN middle_name IS NOT NULL AND middle_name != '' THEN CONCAT(' ', middle_name) ELSE '' END) AS name,
                  admission_no, class, photo_url`,
@@ -452,7 +490,8 @@ router.put('/students/:id', async (req, res) => {
         middle_name !== undefined ? (middle_name ? middle_name.trim() : null) : null,
         admission_no?.trim() || null,
         className || null,
-        id
+        id,
+        school_id
       ]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Student not found' });
@@ -469,7 +508,7 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
     return res.status(400).json({ error: 'No file received. Upload an .xlsx or .csv file.' });
   }
 
-  const school_id = req.body.school_id;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   let rows;
@@ -485,15 +524,15 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
     return res.status(400).json({ error: 'The file has no rows to import.' });
   }
 
-  let activeTerm = 'First Term';
-  let activeSession = '2026/2027';
+  let activeTerm;
+  let activeSession;
   try {
-    const settingsRes = await pool.query('SELECT current_term, current_session FROM school_settings WHERE school_id = $1 ORDER BY id DESC LIMIT 1', [school_id]);
-    if (settingsRes.rows.length > 0) {
-      activeTerm = settingsRes.rows[0].current_term;
-      activeSession = settingsRes.rows[0].current_session;
-    }
-  } catch (e) {}
+    const active = await getActiveTermSession(pool, school_id);
+    activeTerm = active.term;
+    activeSession = active.session;
+  } catch (e) {
+    return res.status(500).json({ error: 'Could not read the school\'s current term and session.' });
+  }
 
   const normalize = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
   function extractField(row, candidates) {
@@ -600,7 +639,7 @@ router.post('/students/bulk-import', upload.single('file'), async (req, res) => 
 // SUBJECTS / TEACHERS / CLASSES
 // ==========================================
 router.get('/subjects', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
@@ -613,7 +652,8 @@ router.get('/subjects', async (req, res) => {
 });
 
 router.post('/subjects', async (req, res) => {
-  const { name, school_id } = req.body;
+  const school_id = req.user.school_id;
+  const { name } = req.body;
   if (!name || !school_id) return res.status(400).json({ error: 'name and school_id are required' });
   
   try {
@@ -630,9 +670,11 @@ router.post('/subjects', async (req, res) => {
 });
 
 router.delete('/subjects/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM subjects WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM subjects WHERE id = $1 AND school_id = $2', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -641,7 +683,7 @@ router.delete('/subjects/:id', async (req, res) => {
 });
 
 router.get('/teachers', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
@@ -654,9 +696,13 @@ router.get('/teachers', async (req, res) => {
 });
 
 router.post('/teachers', async (req, res) => {
-  const { name, email, password, school_id } = req.body;
+  const school_id = req.user.school_id;
+  const { name, email, password } = req.body;
   if (!name || !email || !password || !school_id) {
     return res.status(400).json({ error: 'name, email, password and school_id are required' });
+  }
+  if (String(password).length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters.' });
   }
   
   try {
@@ -664,7 +710,7 @@ router.post('/teachers', async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const { rows } = await pool.query(
-      'INSERT INTO teachers (name, email, password_hash, school_id) VALUES ($1, $2, $3, $4) RETURNING id, name, email',
+      'INSERT INTO teachers (name, email, password_hash, school_id, must_change_password) VALUES ($1, $2, $3, $4, true) RETURNING id, name, email',
       [name.trim(), email.trim(), hashedPassword, school_id]
     );
     res.json({ teacher: rows[0] });
@@ -676,9 +722,11 @@ router.post('/teachers', async (req, res) => {
 });
 
 router.delete('/teachers/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM teachers WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM teachers WHERE id = $1 AND school_id = $2', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -690,7 +738,7 @@ const VALID_LEVELS = ['JSS1', 'JSS2', 'JSS3', 'SS1', 'SS2', 'SS3'];
 const VALID_ARMS = ['A', 'B', 'C', 'D', 'E'];
 
 router.get('/classes', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
@@ -703,7 +751,8 @@ router.get('/classes', async (req, res) => {
 });
 
 router.post('/classes', async (req, res) => {
-  const { level, arm, school_id } = req.body;
+  const school_id = req.user.school_id;
+  const { level, arm } = req.body;
   if (!VALID_LEVELS.includes(level) || !VALID_ARMS.includes(arm) || !school_id) {
     return res.status(400).json({ error: 'level, arm and school_id are required' });
   }
@@ -722,9 +771,11 @@ router.post('/classes', async (req, res) => {
 });
 
 router.delete('/classes/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM classes WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM classes WHERE id = $1 AND school_id = $2', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -736,7 +787,7 @@ router.delete('/classes/:id', async (req, res) => {
 // ASSIGNMENTS & FORM TEACHERS
 // ==========================================
 router.get('/assignments', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
@@ -757,6 +808,7 @@ router.get('/assignments', async (req, res) => {
 });
 
 router.post('/assignments', async (req, res) => {
+  const school_id = req.user.school_id;
   let { teacher_id, subject_id, class: className } = req.body;
   if (!teacher_id || !subject_id || !className) {
     return res.status(400).json({ error: 'teacher_id, subject_id and class are required' });
@@ -766,9 +818,13 @@ router.post('/assignments', async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      'INSERT INTO teacher_subjects (teacher_id, subject_id, class) VALUES ($1, $2, $3) RETURNING *',
-      [teacher_id, subject_id, className]
+      `INSERT INTO teacher_subjects (teacher_id, subject_id, class)
+       SELECT t.id, sub.id, $3 FROM teachers t, subjects sub
+        WHERE t.id = $1 AND t.school_id = $4 AND sub.id = $2 AND sub.school_id = $4
+       RETURNING *`,
+      [teacher_id, subject_id, className, school_id]
     );
+    if (rows.length === 0) return res.status(404).json({ error: 'Teacher or subject not found in your school' });
     res.json({ assignment: rows[0] });
   } catch (err) {
     if (err.code === '23505') return res.status(400).json({ error: 'That teacher is already assigned to this subject and class' });
@@ -778,9 +834,11 @@ router.post('/assignments', async (req, res) => {
 });
 
 router.delete('/assignments/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM teacher_subjects WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM teacher_subjects WHERE id = $1 AND teacher_id IN (SELECT id FROM teachers WHERE school_id = $2)', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -789,7 +847,7 @@ router.delete('/assignments/:id', async (req, res) => {
 });
 
 router.get('/form-teachers', async (req, res) => {
-  const { school_id } = req.query;
+  const school_id = req.user.school_id;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
@@ -809,6 +867,7 @@ router.get('/form-teachers', async (req, res) => {
 });
 
 router.post('/form-teachers', async (req, res) => {
+  const school_id = req.user.school_id;
   let { teacher_id, class: className } = req.body;
   if (!teacher_id || !className) {
     return res.status(400).json({ error: 'teacher_id and class are required' });
@@ -816,10 +875,15 @@ router.post('/form-teachers', async (req, res) => {
   teacher_id = parseInt(teacher_id, 10);
 
   try {
+    // school_id is NOT NULL on this table; take it from the teacher so a
+    // class can never be assigned a teacher from a different school.
     const { rows } = await pool.query(
-      'INSERT INTO form_teacher_classes (teacher_id, class) VALUES ($1, $2) RETURNING *',
-      [teacher_id, className]
+      `INSERT INTO form_teacher_classes (teacher_id, class, school_id)
+       SELECT t.id, $2, t.school_id FROM teachers t WHERE t.id = $1 AND t.school_id = $3
+       RETURNING *`,
+      [teacher_id, className, school_id]
     );
+    if (rows.length === 0) return res.status(404).json({ error: 'Teacher not found' });
     res.json({ formTeacher: rows[0] });
   } catch (err) {
     if (err.code === '23505') return res.status(400).json({ error: 'This class already has a form teacher — remove them first' });
@@ -829,9 +893,11 @@ router.post('/form-teachers', async (req, res) => {
 });
 
 router.delete('/form-teachers/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
   try {
-    await pool.query('DELETE FROM form_teacher_classes WHERE id = $1', [id]);
+    const del = await pool.query('DELETE FROM form_teacher_classes WHERE id = $1 AND school_id = $2', [id, school_id]);
+    if (del.rowCount === 0) return res.status(404).json({ error: 'Not found in your school' });
     res.json({ success: true });
   } catch (err) {
     console.error(err);
@@ -842,9 +908,11 @@ router.delete('/form-teachers/:id', async (req, res) => {
 // CHANGE PASSWORD
 // ==========================================
 router.put('/change-password', async (req, res) => {
-  const { officer_id, current_password, new_password } = req.body;
+  const school_id = req.user.school_id;
+  const { current_password, new_password } = req.body;
+  const officer_id = req.user.id;
   
-  if (!officer_id || !current_password || !new_password) {
+  if (!current_password || !new_password) {
     return res.status(400).json({ error: 'All fields are required' });
   }
 
@@ -855,12 +923,18 @@ router.put('/change-password', async (req, res) => {
     const isMatch = await bcrypt.compare(current_password, rows[0].password_hash);
     if (!isMatch) return res.status(401).json({ error: 'Current password is incorrect' });
 
+    const passwordProblem = checkNewPassword(new_password, current_password);
+    if (passwordProblem) return res.status(400).json({ error: passwordProblem });
+
     const salt = await bcrypt.genSalt(10);
     const newHash = await bcrypt.hash(new_password, salt);
 
-    await pool.query('UPDATE exam_officers SET password_hash = $1 WHERE id = $2', [newHash, officer_id]);
+    await pool.query('UPDATE exam_officers SET password_hash = $1, must_change_password = false WHERE id = $2', [newHash, officer_id]);
     
-    res.json({ success: true, message: 'Password updated successfully' });
+    invalidatePrincipal('exam_officer', officer_id);
+    // The old token carried the old password fingerprint, so send a fresh one.
+    const token = createToken({ sub: officer_id, role: 'exam_officer', sid: req.user.school_id, pv: passwordVersion(newHash) });
+    res.json({ success: true, message: 'Password updated successfully', token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to change password' });
@@ -871,7 +945,7 @@ router.put('/change-password', async (req, res) => {
 // ==========================================
 router.put('/teachers/:id/reset-password', async (req, res) => {
   const teacherId = parseInt(req.params.id, 10);
-  const schoolId = req.body.school_id;
+  const schoolId = req.user.school_id;
 
   if (!schoolId) return res.status(400).json({ error: 'school_id is required' });
 
@@ -885,15 +959,24 @@ router.put('/teachers/:id/reset-password', async (req, res) => {
       return res.status(404).json({ error: 'Teacher not found in your school' });
     }
 
-    // 2. Generate a default password and hash it
-    const defaultPassword = 'password123';
+    // 2. A random one-time password (never a fixed default like "password123")
+    const temporaryPassword = generateTempPassword();
     const salt = await bcrypt.genSalt(10);
-    const newHash = await bcrypt.hash(defaultPassword, salt);
+    const newHash = await bcrypt.hash(temporaryPassword, salt);
 
-    // 3. Save it
-    await pool.query('UPDATE teachers SET password_hash = $1 WHERE id = $2', [newHash, teacherId]);
-    
-    res.json({ success: true, message: `Password reset to: ${defaultPassword}` });
+    // 3. Save it, and make the teacher choose their own at next login
+    await pool.query(
+      'UPDATE teachers SET password_hash = $1, must_change_password = true WHERE id = $2 AND school_id = $3',
+      [newHash, teacherId, schoolId]
+    );
+    invalidatePrincipal('teacher', teacherId);   // their old sessions stop working immediately
+
+    // The temporary password is only ever shown here, once. It is not stored in readable form.
+    res.json({
+      success: true,
+      temporary_password: temporaryPassword,
+      message: 'Password reset. Give the teacher the temporary password; they will be asked to choose a new one at login.'
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to reset password' });
@@ -903,8 +986,9 @@ router.put('/teachers/:id/reset-password', async (req, res) => {
 // UPDATE TEACHER
 // ==========================================
 router.put('/teachers/:id', async (req, res) => {
+  const school_id = req.user.school_id;
   const teacherId = parseInt(req.params.id, 10);
-  const { name, email, school_id } = req.body;
+  const { name, email } = req.body;
 
   if (!name || !email || !school_id) {
     return res.status(400).json({ error: 'name, email and school_id are required' });

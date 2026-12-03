@@ -1,21 +1,25 @@
 const express = require('express');
 const router = express.Router();
+const { getActiveTermSession } = require('../utils/activeTerm');
+const { getSchoolProfileOrBlank } = require('../utils/schoolInfo');
 const pool = require('../db/pool');
 const { getGrade, rankByTotal, ordinal } = require('../utils/grading');
-const { upload } = require('../config/cloudinary');
+const { upload, cloudinary, isUploadRejection } = require('../config/cloudinary');
 const bcrypt = require('bcrypt');
+const { requireAuth, createToken, passwordVersion } = require('../utils/auth');
+const { loginProtection } = require('../utils/rateLimit');
 
 // ==========================================
 // LOGIN (Multi-School Enforced)
 // ==========================================
-router.post('/login', async (req, res) => {
+router.post('/login', loginProtection((req) => req.body && req.body.email), async (req, res) => {
   const { email, password, school_code } = req.body;
   
   if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
   if (!school_code) return res.status(400).json({ error: 'School Code is required' });
 
   try {
-    const schoolRes = await pool.query('SELECT id, status FROM schools WHERE code = $1', [school_code.trim().toUpperCase()]);
+    const schoolRes = await pool.query('SELECT id, status, name FROM schools WHERE code = $1', [school_code.trim().toUpperCase()]);
     if (schoolRes.rows.length === 0) return res.status(404).json({ error: 'Invalid School Code' });
     
     const school = schoolRes.rows[0];
@@ -24,9 +28,9 @@ router.post('/login', async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT id, name, email, password_hash, school_id FROM teachers 
-       WHERE email = $1 AND school_id = $2`,
-      [email, school.id]
+      `SELECT id, name, email, password_hash, school_id, must_change_password FROM teachers
+       WHERE lower(email) = lower($1) AND school_id = $2`,
+      [String(email).trim(), school.id]
     );
     
     if (rows.length === 0) return res.status(401).json({ error: 'Incorrect email or password' });
@@ -35,9 +39,10 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(password, teacher.password_hash);
     if (!isMatch) return res.status(401).json({ error: 'Incorrect email or password' });
 
+    const token = createToken({ sub: teacher.id, role: 'teacher', sid: school.id, pv: passwordVersion(teacher.password_hash) });
     delete teacher.password_hash;
 
-    res.json({ teacher, school: { id: school.id, name: school.name, code: school_code.toUpperCase() } });
+    res.json({ teacher, school: { id: school.id, name: school.name, code: school_code.toUpperCase() }, token });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
@@ -46,23 +51,21 @@ router.post('/login', async (req, res) => {
 // ==========================================
 // HELPERS
 // ==========================================
-async function getSchoolSettings(schoolId) {
-  try {
-    const { rows } = await pool.query('SELECT * FROM schools WHERE id = $1', [schoolId]);
-    if (rows.length === 0) return { school_name: 'ResultPro Academy' };
-    const s = rows[0];
-    return {
-      school_name: s.name,
-      school_address: s.address || '',
-      school_phone: s.phone || '',
-      school_email: s.email || '',
-      logo_url: s.logo_url || '',
-      motto: s.motto || ''
-    };
-  } catch (err) {
-    console.error('Failed to fetch school settings:', err);
-    return { school_name: 'ResultPro Academy' };
-  }
+function getSchoolSettings(schoolId) {
+  return getSchoolProfileOrBlank(pool, schoolId);
+}
+
+// Returns the student ids in an upload that are NOT in this class of this school.
+async function findStudentsOutsideClass(rows, className, schoolId) {
+  const ids = [...new Set(rows.map((r) => parseInt(r && r.student_id, 10)))];
+  if (ids.length === 0) return [];
+  if (ids.some((id) => Number.isNaN(id))) return ids;
+  const { rows: found } = await pool.query(
+    'SELECT id FROM students WHERE school_id = $1 AND class = $2 AND id = ANY($3::int[])',
+    [schoolId, className, ids]
+  );
+  const ok = new Set(found.map((r) => r.id));
+  return ids.filter((id) => !ok.has(id));
 }
 
 async function isFormTeacherOf(teacherId, className) {
@@ -78,11 +81,8 @@ async function isFormTeacherOf(teacherId, className) {
 // GET active session and term
 router.get('/active-session', async (req, res) => {
   try {
-    const { rows } = await pool.query(
-      `SELECT current_session AS session, current_term AS term FROM school_settings LIMIT 1`
-    );
-    if (rows.length === 0) return res.json({ session: '2026/2027', term: 'First Term' });
-    res.json(rows[0]);
+    const { term, session, configured } = await getActiveTermSession(pool, req.query.school_id);
+    res.json({ term, session, configured });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch active session and term' });
   }
@@ -91,8 +91,12 @@ router.get('/active-session', async (req, res) => {
 // ==========================================
 // ROUTES (Filtered by School)
 // ==========================================
+// Every route below needs a logged-in teacher. The teacher and the school come from the signed
+// token (req.user), never from what the browser sends.
+router.use(requireAuth('teacher'));
+
 router.get('/my-class', async (req, res) => {
-  let { teacher_id } = req.query;
+  let teacher_id = req.user.id;
   if (!teacher_id) return res.status(400).json({ error: 'teacher_id is required' });
   teacher_id = parseInt(teacher_id, 10);
   if (isNaN(teacher_id)) return res.status(400).json({ error: 'teacher_id must be a number' });
@@ -109,7 +113,8 @@ router.get('/my-class', async (req, res) => {
 });
 
 router.get('/broadsheet', async (req, res) => {
-  let { class: className, term, session, teacher_id } = req.query;
+  let { class: className, term, session } = req.query;
+  let teacher_id = req.user.id;
   if (!className || !term || !session || !teacher_id) {
     return res.status(400).json({ error: 'class, term, session and teacher_id are required' });
   }
@@ -124,15 +129,16 @@ router.get('/broadsheet', async (req, res) => {
       `SELECT DISTINCT sub.id, sub.name
        FROM teacher_subjects ts
        JOIN subjects sub ON sub.id = ts.subject_id
-       WHERE ts.class = $1
+       JOIN teachers tt ON tt.id = ts.teacher_id
+       WHERE ts.class = $1 AND tt.school_id = $2
        ORDER BY sub.name ASC`,
-      [className]
+      [className, req.user.school_id]
     );
     const subjects = subjectsRes.rows;
 
     const studentsRes = await pool.query(
-      `SELECT id, surname, first_name, middle_name, admission_no FROM students WHERE class = $1 ORDER BY surname ASC`,
-      [className]
+      `SELECT id, surname, first_name, middle_name, admission_no FROM students WHERE class = $1 AND school_id = $2 ORDER BY surname ASC`,
+      [className, req.user.school_id]
     );
     const students = studentsRes.rows.map(s => ({
       ...s,
@@ -145,8 +151,9 @@ router.get('/broadsheet', async (req, res) => {
        FROM results r
        LEFT JOIN mid_term_results m
          ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.class = $1 AND r.term = $2 AND r.session = $3`,
-      [className, term, session]
+       WHERE r.class = $1 AND r.term = $2 AND r.session = $3
+         AND r.student_id IN (SELECT id FROM students WHERE school_id = $4)`,
+      [className, term, session, req.user.school_id]
     );
 
     const scoreMap = {};
@@ -194,19 +201,19 @@ router.get('/broadsheet', async (req, res) => {
 });
 
 router.get('/class-result-slips', async (req, res) => {
-  let { class: className, term, session, teacher_id } = req.query;
+  let { class: className, term, session } = req.query;
+  let teacher_id = req.user.id;
   if (!className || !term || !session || !teacher_id) return res.status(400).json({ error: 'Missing required fields' });
   teacher_id = parseInt(teacher_id, 10);
 
   try {
     if (!(await isFormTeacherOf(teacher_id, className))) return res.status(403).json({ error: 'You are not the form teacher for this class' });
 
-    const schoolIdRes = await pool.query('SELECT school_id FROM teachers WHERE id = $1', [teacher_id]);
-    const schoolSettings = await getSchoolSettings(schoolIdRes.rows[0]?.school_id);
+    const schoolSettings = await getSchoolSettings(req.user.school_id);
 
     const [studentsRes, subjectsRes] = await Promise.all([
-      pool.query(`SELECT id, surname, first_name, middle_name, admission_no, photo_url FROM students WHERE class = $1 ORDER BY surname ASC`, [className]),
-      pool.query(`SELECT DISTINCT sub.id, sub.name FROM teacher_subjects ts JOIN subjects sub ON sub.id = ts.subject_id WHERE ts.class = $1 ORDER BY sub.name ASC`, [className])
+      pool.query(`SELECT id, surname, first_name, middle_name, admission_no, photo_url FROM students WHERE class = $1 AND school_id = $2 ORDER BY surname ASC`, [className, req.user.school_id]),
+      pool.query(`SELECT DISTINCT sub.id, sub.name FROM teacher_subjects ts JOIN subjects sub ON sub.id = ts.subject_id JOIN teachers tt ON tt.id = ts.teacher_id WHERE ts.class = $1 AND tt.school_id = $2 ORDER BY sub.name ASC`, [className, req.user.school_id])
     ]);
 
     const students = studentsRes.rows.map(s => ({ ...s, name: `${s.surname} ${s.first_name}${s.middle_name ? ' ' + s.middle_name : ''}` }));
@@ -216,8 +223,9 @@ router.get('/class-result-slips', async (req, res) => {
       `SELECT r.student_id, r.subject_id, m.assignment_score, m.test_score, r.exam_score, r.manual_ca_override
        FROM results r
        LEFT JOIN mid_term_results m ON m.student_id = r.student_id AND m.subject_id = r.subject_id AND m.term = r.term AND m.session = r.session
-       WHERE r.class = $1 AND r.term = $2 AND r.session = $3`,
-      [className, term, session]
+       WHERE r.class = $1 AND r.term = $2 AND r.session = $3
+         AND r.student_id IN (SELECT id FROM students WHERE school_id = $4)`,
+      [className, term, session, req.user.school_id]
     );
 
     const scoreMap = {};
@@ -249,8 +257,9 @@ router.get('/class-result-slips', async (req, res) => {
     classRanked.forEach((r) => { classRankMap[r.studentId] = r.position; });
 
     const termRecordsRes = await pool.query(
-      `SELECT student_id, times_present, times_absent, total_days, form_teacher_comment, principal_comment FROM term_records WHERE class = $1 AND term = $2 AND session = $3`,
-      [className, term, session]
+      `SELECT student_id, times_present, times_absent, total_days, form_teacher_comment, principal_comment FROM term_records WHERE class = $1 AND term = $2 AND session = $3
+         AND student_id IN (SELECT id FROM students WHERE school_id = $4)`,
+      [className, term, session, req.user.school_id]
     );
     const termRecordMap = {};
     termRecordsRes.rows.forEach((r) => { termRecordMap[r.student_id] = r; });
@@ -284,7 +293,8 @@ router.get('/class-result-slips', async (req, res) => {
 });
 
 router.get('/roster', async (req, res) => {
-  let { class: className, term, session, teacher_id } = req.query;
+  let { class: className, term, session } = req.query;
+  let teacher_id = req.user.id;
   if (!className || !term || !session || !teacher_id) return res.status(400).json({ error: 'Missing required fields' });
   teacher_id = parseInt(teacher_id, 10);
 
@@ -296,9 +306,9 @@ router.get('/roster', async (req, res) => {
               t.times_present, t.times_absent, t.total_days, t.form_teacher_comment, t.principal_comment
        FROM students s
        LEFT JOIN term_records t ON t.student_id = s.id AND t.term = $2 AND t.session = $3
-       WHERE s.class = $1
+       WHERE s.class = $1 AND s.school_id = $4
        ORDER BY s.surname ASC`,
-      [className, term, session]
+      [className, term, session, req.user.school_id]
     );
 
     const roster = rows.map(s => ({ ...s, name: `${s.surname} ${s.first_name}${s.middle_name ? ' ' + s.middle_name : ''}` }));
@@ -309,11 +319,19 @@ router.get('/roster', async (req, res) => {
 });
 
 router.post('/term-records', async (req, res) => {
-  let { class: className, term, session, records, teacher_id } = req.body;
+  let { class: className, term, session, records } = req.body;
+  let teacher_id = req.user.id;
   if (!className || !term || !session || !teacher_id || !Array.isArray(records)) return res.status(400).json({ error: 'Missing required fields' });
   teacher_id = parseInt(teacher_id, 10);
 
-  if (!(await isFormTeacherOf(teacher_id, className))) return res.status(403).json({ error: 'You are not the form teacher for this class' });
+  try {
+    if (!(await isFormTeacherOf(teacher_id, className))) return res.status(403).json({ error: 'You are not the form teacher for this class' });
+    const strangers = await findStudentsOutsideClass(records, className, req.user.school_id);
+    if (strangers.length > 0) return res.status(400).json({ error: 'Some of these students are not in this class.' });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'Could not check your permissions. Please try again.' });
+  }
 
   const client = await pool.connect();
   try {
@@ -354,9 +372,16 @@ router.post('/term-records', async (req, res) => {
 
 router.post('/upload-photo', (req, res, next) => {
   upload.single('photo')(req, res, async (err) => {
-    if (err) return res.status(500).json({ error: 'Upload failed: ' + (err.message || err) });
+    if (err) {
+      if (isUploadRejection(err)) {
+        return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'That photo is too large (maximum 5 MB).' : err.message });
+      }
+      console.error('Photo upload failed:', err);
+      return res.status(500).json({ error: 'Upload failed. Please try again.' });
+    }
 
-    let { student_id, class: className, teacher_id } = req.body;
+    let { student_id, class: className } = req.body;
+    let teacher_id = req.user.id;
     if (!student_id || !className || !teacher_id) return res.status(400).json({ error: 'Missing required fields' });
     if (!req.file) return res.status(400).json({ error: 'No photo received.' });
 
@@ -365,12 +390,28 @@ router.post('/upload-photo', (req, res, next) => {
     if (isNaN(student_id) || isNaN(teacher_id)) return res.status(400).json({ error: 'IDs must be numbers' });
 
     try {
-      if (!(await isFormTeacherOf(teacher_id, className))) return res.status(403).json({ error: 'Not the form teacher' });
+      // The file is already stored by the time we get here, so if the request is not allowed
+      // we remove it again instead of leaving stray uploads behind.
+      const discardUpload = () => (req.file && req.file.filename
+        ? cloudinary.uploader.destroy(req.file.filename).catch(() => {})
+        : Promise.resolve());
+
+      if (!(await isFormTeacherOf(teacher_id, className))) {
+        await discardUpload();
+        return res.status(403).json({ error: 'Not the form teacher' });
+      }
 
       const cloudUrl = req.file.path || req.file.secure_url;
       if (!cloudUrl) throw new Error('Cloudinary did not return a path.');
 
-      await pool.query('UPDATE students SET photo_url = $1 WHERE id = $2', [cloudUrl, student_id]);
+      const updated = await pool.query(
+        'UPDATE students SET photo_url = $1 WHERE id = $2 AND school_id = $3 AND class = $4',
+        [cloudUrl, student_id, req.user.school_id, className]
+      );
+      if (updated.rowCount === 0) {
+        await discardUpload();
+        return res.status(404).json({ error: 'Student not found in this class' });
+      }
       return res.json({ success: true, photo_url: cloudUrl });
     } catch (dbOrLogicErr) {
       return res.status(500).json({ error: 'Failed to save photo: ' + (dbOrLogicErr.message || dbOrLogicErr) });

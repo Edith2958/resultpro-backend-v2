@@ -502,6 +502,7 @@
     } catch (e) {}
   })();
 </script>
+<script src="/auth-client.js"></script>
 </head>
 <!-- PWA BACK BUTTON -->
 <style>
@@ -593,7 +594,7 @@
     </div>
     <!-- BOLD DEADLINE BANNER -->
     <div id="deadlineCountdown" style="display:none; background: linear-gradient(135deg, #fff4d1, #fdf0c8); border: 1px solid #e6c477; border-left: 5px solid #ce8e00; border-radius: 12px; padding: 16px 20px; margin-bottom: 18px; box-shadow: 0 4px 12px rgba(206,142,0,.15); animation: fadeUp .4s ease;">
-      <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8a6000; font-weight: 900;">Score Submission Deadline</p>
+      <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #8a6000; font-weight: 900;" id="deadlineLabel">Score Submission Deadline</p>
       <p id="deadlineCountdownText" style="margin: 4px 0 0; font-size: 16px; color: #5c3f00; font-weight: 800;"></p>
     </div>
     <div class="topbar">
@@ -688,6 +689,7 @@
 <div id="passwordModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 9999; align-items: center; justify-content: center; padding: 20px;">
   <div style="background: var(--card); width: 100%; max-width: 400px; border-radius: 16px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); border: 1px solid var(--border);">
     <h3 style="margin: 0 0 16px; font-family: 'Baloo 2', sans-serif; color: var(--text);">Change Password</h3>
+    <p id="pwForcedNote" style="display:none; margin:0 0 14px; padding:10px 12px; border-radius:8px; background:#fff4d1; color:#5c3f00; font-size:13px; font-weight:700;">You signed in with a temporary password. Please choose a new password to continue.</p>
     <label style="font-size: 11px; font-weight: 800; color: var(--text-soft); text-transform: uppercase;">Current Password</label>
     <input type="password" id="currentPass" style="width: 100%; margin-bottom: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); color: var(--text);" />
     <label style="font-size: 11px; font-weight: 800; color: var(--text-soft); text-transform: uppercase;">New Password</label>
@@ -695,7 +697,7 @@
     <label style="font-size: 11px; font-weight: 800; color: var(--text-soft); text-transform: uppercase;">Confirm New Password</label>
     <input type="password" id="confirmPass" style="width: 100%; margin-bottom: 20px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); color: var(--text);" />
     <div style="display: flex; gap: 10px;">
-      <button onclick="document.getElementById('passwordModal').style.display='none'" style="flex: 1; padding: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; cursor: pointer; font-weight: bold;">Cancel</button>
+      <button id="pwCancelBtn" onclick="document.getElementById('passwordModal').style.display='none'" style="flex: 1; padding: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 8px; cursor: pointer; font-weight: bold;">Cancel</button>
       <button onclick="submitPasswordChange()" class="primary" style="flex: 1; padding: 10px; border-radius: 8px; cursor: pointer; font-weight: bold;">Save</button>
     </div>
   </div>
@@ -779,7 +781,7 @@
 
   async function loadActiveSession() {
     try {
-      const res = await fetch(`${API_BASE}/api/teacher/active-session`);
+      const res = await fetch(`${API_BASE}/api/teacher/active-session?school_id=${encodeURIComponent(sessionStorage.getItem('resultpro_school_id') || '')}`);
       const data = await res.json();
       if (data.session) document.getElementById('sessionInput').value = data.session;
       if (data.term) document.getElementById('termSelect').value = data.term;
@@ -841,6 +843,7 @@
       if (!res.ok) throw new Error(data.error || 'Login failed');
 
       teacher = data.teacher;
+      loginPasswordMemory = password;
             sessionStorage.setItem('resultpro_school_id', data.school.id);
       sessionStorage.setItem('resultpro_teacher', JSON.stringify(teacher));
       boot();
@@ -851,6 +854,7 @@
   }
 
   function logout() {
+    if (window.ResultProAuth) ResultProAuth.clear();
     sessionStorage.removeItem('resultpro_teacher');
     if (greetingClockTimer) clearInterval(greetingClockTimer);
     teacher = null;
@@ -862,6 +866,7 @@
     document.getElementById('loginWrap').style.display = 'none';
     document.getElementById('appWrap').style.display = 'block';
     startGreetingClock();
+    if (teacher && teacher.must_change_password) openPasswordModal(true);
     await loadActiveSession();
 
     try {
@@ -896,6 +901,7 @@
     document.getElementById('fullTermTab').classList.toggle('active', mode === 'fullterm');
     document.getElementById('rosterCard').style.display = 'none';
     document.getElementById('emptyNote').style.display = 'none';
+    checkDeadlineCountdown();
   }
 
   function getFilters() {
@@ -1105,7 +1111,12 @@
     try {
       const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}&school_id=${sessionStorage.getItem('resultpro_school_id')}`);
       const data = await res.json();
-      const deadline = data.settings?.teacher_deadline;
+      // Mid-term scores have their own deadline (falling back to the full-term one if none was set).
+      const s = data.settings || {};
+      const isMid = (mode === 'midterm');
+      const deadline = isMid ? (s.midterm_deadline || s.teacher_deadline) : s.teacher_deadline;
+      const label = document.getElementById('deadlineLabel');
+      if (label) label.textContent = isMid ? 'Mid-term score submission deadline' : 'Full-term score submission deadline';
 
       if (!deadline) { el.style.display = 'none'; return; }
       
@@ -1175,11 +1186,23 @@
     } catch (err) { showToast(err.message || 'Could not save scores.'); }
   }
 
-  function openPasswordModal() {
+  // Kept only from login to the forced password change, so the temporary password is not asked for twice.
+  var loginPasswordMemory = '';
+  var passwordChangeForced = false;
+
+  function openPasswordModal(forced) {
+    const isForced = forced === true;
+    passwordChangeForced = isForced;
     document.getElementById('passwordModal').style.display = 'flex';
-    document.getElementById('currentPass').value = '';
+    const cur = document.getElementById('currentPass');
+    const hideCurrent = isForced && !!loginPasswordMemory;
+    cur.value = hideCurrent ? loginPasswordMemory : '';
     document.getElementById('newPass').value = '';
     document.getElementById('confirmPass').value = '';
+    cur.style.display = hideCurrent ? 'none' : '';
+    if (cur.previousElementSibling) cur.previousElementSibling.style.display = hideCurrent ? 'none' : '';
+    document.getElementById('pwForcedNote').style.display = isForced ? 'block' : 'none';
+    document.getElementById('pwCancelBtn').style.display = isForced ? 'none' : '';
   }
 
   async function submitPasswordChange() {
@@ -1189,18 +1212,27 @@
 
     if (!currentPass || !newPass || !confirmPass) return showToast('Please fill all fields.');
     if (newPass !== confirmPass) return showToast('New passwords do not match.');
-    if (newPass.length < 6) return showToast('New password must be at least 6 characters.');
+    if (newPass.length < 8) return showToast('New password must be at least 8 characters.');
+    if (newPass === currentPass) return showToast('New password must be different from the current one.');
 
     try {
       const res = await fetch(`${API_BASE}/api/teacher/change-password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ teacher_id: teacher.id, current_password: currentPass, new_password: newPass }),
+        body: JSON.stringify({ current_password: currentPass, new_password: newPass }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       showToast('Password changed successfully!');
       document.getElementById('passwordModal').style.display = 'none';
+      document.getElementById('currentPass').style.display = '';
+      if (document.getElementById('currentPass').previousElementSibling) document.getElementById('currentPass').previousElementSibling.style.display = '';
+      loginPasswordMemory = '';
+      passwordChangeForced = false;
+      if (teacher && teacher.must_change_password) {
+        teacher.must_change_password = false;
+        sessionStorage.setItem('resultpro_teacher', JSON.stringify(teacher));
+      }
     } catch (err) { showToast(err.message || 'Failed to change password.'); }
   }
 </script>

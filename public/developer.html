@@ -238,6 +238,61 @@
     .list-row { flex-direction: column; align-items: flex-start; gap: 8px; }
     .list-row > span:last-child { align-self: flex-end; }
   }
+/* ---------- Developer dashboard ---------- */
+#appWrap.wrap { max-width: 1120px; width: min(100%, 1120px); }
+.dash-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.dash-head .dash-updated { margin-left: auto; font-size: 12px; color: var(--text-soft); }
+.dash-head .dash-refresh { width: auto; padding: 7px 14px; font-size: 12px; }
+.dash-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.dash-kpi { border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; background: var(--surface-soft); }
+.dash-kpi span { display: block; font-size: 11px; letter-spacing: .8px; text-transform: uppercase; color: var(--text-soft); font-weight: 800; }
+.dash-kpi strong { display: block; margin-top: 4px; font-size: 26px; color: var(--text); line-height: 1.1; }
+.dash-kpi small { display: block; margin-top: 4px; font-size: 12px; color: var(--text-soft); }
+.dash-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+@media (max-width: 560px) { .dash-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dash-kpi strong { font-size: 22px; } .dash-kpi { padding: 12px 13px; } }
+@media (max-width: 820px) { .dash-grid { grid-template-columns: 1fr; } }
+.dash-panel { border: 1px solid var(--border); border-radius: 14px; padding: 16px; background: var(--card); min-width: 0; }
+.dash-panel h4 { margin: 0 0 12px; font-size: 13px; color: var(--text); }
+.dash-panel .dash-note { margin: 10px 0 0; font-size: 12px; color: var(--text-soft); }
+.dash-bars .row { display: grid; grid-template-columns: minmax(70px, 34%) 1fr 44px; gap: 10px; align-items: center; margin-bottom: 8px; font-size: 12px; }
+.dash-bars .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 700; }
+.dash-bars .val { text-align: right; font-weight: 800; color: var(--text); }
+.dash-bar { height: 10px; border-radius: 6px; background: var(--sec-btn-bg); overflow: hidden; }
+.dash-bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--navy), var(--navy-light)); border-radius: 6px; }
+.dash-bar.warn > span { background: var(--warn); }
+.dash-cols { display: flex; align-items: flex-end; gap: 6px; height: 150px; }
+.dash-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; height: 100%; min-width: 0; }
+.dash-col i { display: block; width: 100%; max-width: 28px; border-radius: 5px 5px 0 0; background: var(--navy); min-height: 2px; }
+.dash-col b { font-size: 11px; color: var(--text); }
+.dash-col em { font-style: normal; font-size: 10px; color: var(--text-soft); }
+.dash-attention { margin-bottom: 18px; }
+.dash-attention ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dash-attention li { display: flex; gap: 6px 12px; align-items: baseline; flex-wrap: wrap; padding: 9px 12px; border-radius: 10px; background: var(--warn-bg); color: var(--text); font-size: 13px; cursor: pointer; }
+.dash-attention li .why { color: var(--text-soft); font-size: 12px; }
+.dash-tools { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.dash-tools input, .dash-tools select { width: auto; flex: 1; min-width: 170px; }
+.dash-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
+.dash-table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 760px; }
+.dash-table th { text-align: left; font-size: 10.5px; letter-spacing: .5px; text-transform: uppercase; color: var(--text-soft); padding: 10px 8px; background: var(--surface-soft); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.dash-table td { padding: 11px 8px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
+.dash-table tr:last-child td { border-bottom: 0; }
+.dash-table tr.clickable { cursor: pointer; }
+.dash-table tr.clickable:hover td { background: var(--surface-soft); }
+.dash-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dash-table .sub { display: block; font-size: 11px; color: var(--text-soft); margin-top: 2px; }
+.dash-mini { display: flex; align-items: center; gap: 6px; min-width: 84px; }
+.dash-mini .dash-bar { flex: 1; }
+.dash-mini small { width: 30px; text-align: right; color: var(--text-soft); font-size: 11px; }
+.dash-detail { margin-top: 18px; }
+.dash-detail .dash-panel { padding: 18px; }
+.dash-detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.dash-detail-head h3 { margin: 0; font-size: 18px; color: var(--text); }
+.dash-detail-head button { margin-left: auto; width: auto; padding: 6px 12px; font-size: 12px; }
+.dash-chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; background: var(--sec-btn-bg); color: var(--text); }
+.dash-chip.ok { background: var(--pass-bg); color: var(--pass); }
+.dash-chip.bad { background: var(--fail-bg); color: var(--fail); }
+.dash-contacts { margin: 0 0 14px; padding: 0; list-style: none; font-size: 13px; color: var(--text); }
+.dash-contacts span { color: var(--text-soft); }
 </style>
 </head>
 <body>
@@ -282,13 +337,24 @@
     </div>
 
     <div class="tabs">
-      <button id="tabBtn-generate" class="active" onclick="switchTab('generate')">Generate PINs</button>
+      <button id="tabBtn-dashboard" class="active" onclick="switchTab('dashboard')">Dashboard</button>
+      <button id="tabBtn-generate" onclick="switchTab('generate')">Generate PINs</button>
       <button id="tabBtn-view" onclick="switchTab('view')">All PINs</button>
       <button id="tabBtn-schools" onclick="switchTab('schools')">Manage Schools</button>
     </div>
 
+    <!-- DASHBOARD -->
+    <div id="tab-dashboard" class="view-enter">
+      <div class="dash-head">
+        <p class="section-title" style="margin:0;">Platform overview</p>
+        <span class="dash-updated" id="dashUpdated"></span>
+        <button class="primary dash-refresh" onclick="loadDashboard()">Refresh</button>
+      </div>
+      <div id="dashBody"><p class="empty-note">Loading statistics...</p></div>
+    </div>
+
     <!-- GENERATE -->
-    <div id="tab-generate" class="view-enter">
+    <div id="tab-generate" style="display:none;">
       <p class="section-title">Generate a new batch</p>
       <div class="add-form cols-4" style="grid-template-columns: 1fr 1fr 1fr auto;">
         <div>
@@ -354,9 +420,11 @@
   let allSchools = [];
 
   const saved = sessionStorage.getItem('resultpro_developer');
-  if (saved) {
+  if (saved && sessionStorage.getItem('resultpro_developer_token')) {
     admin = JSON.parse(saved);
     boot();
+  } else {
+    sessionStorage.removeItem('resultpro_developer');
   }
 
   function toggleTheme() {
@@ -400,6 +468,7 @@
       if (!res.ok) throw new Error(data.error || 'Login failed');
       admin = data.admin;
       sessionStorage.setItem('resultpro_developer', JSON.stringify(admin));
+      sessionStorage.setItem('resultpro_developer_token', data.token);
       boot();
     } catch (err) {
       errEl.textContent = err.message || 'Login failed.';
@@ -409,7 +478,9 @@
 
   function logout() {
     sessionStorage.removeItem('resultpro_developer');
+    sessionStorage.removeItem('resultpro_developer_token');
     admin = null;
+    dash = null;
     document.getElementById('appWrap').style.display = 'none';
     document.getElementById('loginWrap').style.display = 'block';
   }
@@ -419,10 +490,11 @@
     document.getElementById('appWrap').style.display = 'block';
     document.getElementById('whoAmI').textContent = `Logged in as ${admin.name}`;
     await fetchSchoolsForDropdowns();
+    switchTab('dashboard');
   }
 
   function switchTab(tab) {
-    ['generate', 'view', 'schools'].forEach(t => {
+    ['dashboard', 'generate', 'view', 'schools'].forEach(t => {
       const el = document.getElementById('tab-' + t);
       if (t === tab) {
         el.style.display = 'block';
@@ -433,6 +505,7 @@
       document.getElementById('tabBtn-' + t).classList.toggle('active', t === tab);
     });
     
+    if (tab === 'dashboard') loadDashboard();
     if (tab === 'view') searchPins();
     if (tab === 'schools') loadSchools();
   }
@@ -440,11 +513,11 @@
   // Load schools into the dropdowns for PIN generation/viewing
   async function fetchSchoolsForDropdowns() {
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools`);
+      const res = await apiFetch(`${API_BASE}/api/developer/schools`);
       const data = await res.json();
       allSchools = data.schools || [];
       
-      const options = allSchools.map(s => `<option value="${s.id}">${s.name} (${s.code})</option>`).join('');
+      const options = allSchools.map(s => `<option value="${s.id}">${esc(s.name)} (${esc(s.code)})</option>`).join('');
       const noSchools = '<option value="">No schools found</option>';
       
       document.getElementById('genSchoolSelect').innerHTML = allSchools.length ? options : noSchools;
@@ -463,7 +536,7 @@
     const max_uses = document.getElementById('genMaxUses').value;
     
     try {
-      const res = await fetch(`${API_BASE}/api/developer/pins/generate`, {
+      const res = await apiFetch(`${API_BASE}/api/developer/pins/generate`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ count, max_uses, generated_by: admin.id, school_id }),
       });
@@ -518,7 +591,7 @@
     if (status) params.set('status', status);
 
     try {
-      const res = await fetch(`${API_BASE}/api/developer/pins?${params.toString()}`);
+      const res = await apiFetch(`${API_BASE}/api/developer/pins?${params.toString()}`);
       const data = await res.json();
       const pins = data.pins || [];
       const list = document.getElementById('pinsList');
@@ -553,7 +626,7 @@
     list.innerHTML = `<p class="empty-note">Loading schools...</p>`;
     
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools`);
+      const res = await apiFetch(`${API_BASE}/api/developer/schools`);
       const data = await res.json();
       const schools = data.schools || [];
       
@@ -564,27 +637,29 @@
 
       list.innerHTML = schools.map(s => {
         const isActive = s.status === 'active';
-        const badge = isActive 
-          ? `<span class="status-pill status-active">Active</span>` 
+        const badge = isActive
+          ? `<span class="status-pill status-active">Active</span>`
           : `<span class="status-pill status-exhausted">Suspended</span>`;
-          
         const btnLabel = isActive ? 'Suspend' : 'Activate';
         const btnColor = isActive ? 'var(--fail-bg); color:var(--fail);' : 'var(--pass-bg); color:var(--pass);';
         const newStatus = isActive ? 'suspended' : 'active';
+        const small = 'padding:6px 12px; font-size:11px; box-shadow:none;';
+        const attrs = `data-id="${s.id}" data-name="${esc(s.name)}"`;
 
         return `
           <div class="list-row">
             <span style="flex:1;">
-              <b style="font-size:14px; color:var(--text);">${s.name}</b> 
-              <span style="font-family:monospace; background:var(--sec-btn-bg); padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold; color:var(--navy);">${s.code}</span>
+              <b style="font-size:14px; color:var(--text);">${esc(s.name)}</b>
+              <span style="font-family:monospace; background:var(--sec-btn-bg); padding:2px 6px; border-radius:4px; margin-left:8px; font-weight:bold; color:var(--navy);">${esc(s.code)}</span>
               <br>
               <span class="meta">Added: ${new Date(s.created_at).toLocaleDateString()}</span>
             </span>
-                        <span style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
               ${badge}
-              <button class="primary" style="background:var(--sec-btn-bg); color:var(--text); border:1px solid var(--border); padding:6px 12px; font-size:11px; box-shadow:none;" onclick="promptResetAdminPassword(${s.id}, '${s.name}')">Reset Admin</button>
-              <button class="primary" style="background:${btnColor}; border:none; padding:6px 12px; font-size:11px; box-shadow:none;" onclick="toggleSchoolStatus(${s.id}, '${newStatus}')">${btnLabel}</button>
-              <button class="primary" style="background:var(--fail-bg); color:var(--fail); border:none; padding:6px 12px; font-size:11px; box-shadow:none;" onclick="deleteSchool(${s.id}, '${s.name}')">Delete</button>
+              <button class="primary" style="background:var(--sec-btn-bg); color:var(--text); border:1px solid var(--border); ${small}" data-action="stats" ${attrs}>Statistics</button>
+              <button class="primary" style="background:var(--sec-btn-bg); color:var(--text); border:1px solid var(--border); ${small}" data-action="reset" ${attrs}>Reset Admin Pwd</button>
+              <button class="primary" style="background:${btnColor}; border:none; ${small}" data-action="toggle" data-status="${newStatus}" ${attrs}>${btnLabel}</button>
+              <button class="primary" style="background:var(--fail-bg); color:var(--fail); border:none; ${small}" data-action="delete" ${attrs}>Delete</button>
             </span>
           </div>
         `;
@@ -605,7 +680,7 @@
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools`, {
+      const res = await apiFetch(`${API_BASE}/api/developer/schools`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, code, admin_email, admin_password })
@@ -631,7 +706,7 @@
     if (!confirm(`Are you sure you want to ${action} this school?`)) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools/${id}/status`, {
+      const res = await apiFetch(`${API_BASE}/api/developer/schools/${id}/status`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: newStatus })
@@ -645,31 +720,29 @@
       showToast(err.message || 'Failed to update status.');
     }
   }
-    async function deleteSchool(id, name) {
-    // Double confirmation for safety!
-    if (!confirm(`Are you sure you want to PERMANENTLY delete "${name}"?`)) return;
-    if (!confirm(`WARNING: This will permanently wipe ALL students, teachers, and results for "${name}". This cannot be undone. Are you absolutely sure?`)) return;
+  async function deleteSchool(id, name) {
+    if (!confirm(`Delete "${name}" permanently? This only works for a school with no accounts or records. To switch off a school that is in use, use Suspend instead.`)) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`${API_BASE}/api/developer/schools/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      
-      showToast(`School "${name}" deleted permanently.`);
+
+      showToast(`School "${name}" deleted.`);
       loadSchools();
       fetchSchoolsForDropdowns(); // Refresh PIN dropdowns
     } catch (err) {
       showToast(err.message || 'Failed to delete school.');
     }
   }
-    async function promptResetAdminPassword(schoolId, schoolName) {
-    const email = prompt(`Enter the Exam Officer's email for ${schoolName} to reset their password to "password123":`);
+  async function promptResetAdminPassword(schoolId, schoolName) {
+    const email = prompt(`Enter the Exam Officer's email for ${schoolName}. A new temporary password will be created for them:`);
     if (!email) return;
 
-    if (!confirm(`Are you sure you want to reset the password for ${email}?`)) return;
+    if (!confirm(`Reset the password for ${email}? They must choose a new one at their next login.`)) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/developer/schools/${schoolId}/reset-admin-password`, {
+      const res = await apiFetch(`${API_BASE}/api/developer/schools/${schoolId}/reset-admin-password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ admin_email: email })
@@ -677,11 +750,330 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast(data.message);
+      showTempPassword(email, data.temporary_password);
     } catch (err) {
       showToast(err.message || 'Failed to reset password.');
     }
   }
+
+  // One-time password dialog. Built with textContent so nothing typed by a user can act as HTML.
+  function showTempPassword(who, password) {
+    const old = document.getElementById('tempPasswordDialog');
+    if (old) old.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'tempPasswordDialog';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px;';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--card);width:100%;max-width:420px;border-radius:16px;padding:24px;border:1px solid var(--border);box-shadow:0 10px 30px rgba(0,0,0,.2);';
+    const title = document.createElement('h3');
+    title.textContent = 'Temporary password';
+    title.style.cssText = 'margin:0 0 6px;color:var(--text);';
+    const sub = document.createElement('p');
+    sub.textContent = `Give this to ${who}. It is shown only once, and they will be asked to choose a new password when they log in.`;
+    sub.style.cssText = 'margin:0 0 14px;font-size:13px;color:var(--text-soft);';
+    const pw = document.createElement('div');
+    pw.textContent = password;
+    pw.style.cssText = 'font-family:monospace;font-size:24px;font-weight:800;letter-spacing:2px;text-align:center;padding:14px;border:1px dashed var(--border);border-radius:10px;background:var(--surface-soft);color:var(--text);user-select:all;margin-bottom:14px;';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;';
+    const copy = document.createElement('button');
+    copy.textContent = 'Copy';
+    copy.className = 'primary';
+    copy.style.flex = '1';
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(password); copy.textContent = 'Copied'; }
+      catch (e) { copy.textContent = 'Select it and copy'; }
+    };
+    const done = document.createElement('button');
+    done.textContent = 'Done';
+    done.style.flex = '1';
+    done.onclick = () => overlay.remove();
+    row.append(copy, done);
+    box.append(title, sub, pw, row);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+  }
+
+  /* ---------------- HELPERS ---------------- */
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
+  function sessionExpired() {
+    if (!admin) return;
+    showToast('Your session has expired. Please log in again.');
+    logout();
+  }
+
+  // fetch() that sends the developer's login token
+  async function apiFetch(url, options = {}) {
+    const token = sessionStorage.getItem('resultpro_developer_token');
+    const headers = Object.assign({}, options.headers || {});
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const res = await fetch(url, Object.assign({}, options, { headers }));
+    if (res.status === 401) sessionExpired();
+    return res;
+  }
+
+  function timeAgo(iso) {
+    if (!iso) return 'No activity yet';
+    const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (seconds < 60) return 'just now';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+    if (seconds < 86400 * 30) return `${Math.floor(seconds / 86400)}d ago`;
+    return new Date(iso).toLocaleDateString();
+  }
+
+  const nf = new Intl.NumberFormat();
+  const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  /* ---------------- DASHBOARD ---------------- */
+  let dash = null;
+  let dashFilter = '';
+  let dashSort = 'students';
+  let dashDetailId = null;
+
+  async function loadDashboard() {
+    const body = document.getElementById('dashBody');
+    if (!dash) body.innerHTML = '<p class="empty-note">Loading statistics...</p>';
+    try {
+      const res = await apiFetch(`${API_BASE}/api/developer/stats`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load statistics.');
+      dash = data;
+      renderDashboard();
+      if (dashDetailId) loadSchoolDetail(dashDetailId, false);
+    } catch (err) {
+      body.innerHTML = `<p class="empty-note" style="color:var(--fail);">${esc(err.message || 'Could not load statistics.')}</p>`;
+    }
+  }
+
+  // Why a school may need a look. Suspended schools are simply listed as suspended.
+  function attentionFor(s) {
+    if (s.status !== 'active') return ['Suspended'];
+    const why = [];
+    if (!s.term_configured) why.push('Current term not set');
+    if (s.students === 0) why.push('No students yet');
+    if (s.students > 0 && s.pins_total === 0) why.push('No result PINs generated');
+    if (s.students > 0 && s.term_configured) {
+      const days = s.last_activity ? (Date.now() - new Date(s.last_activity).getTime()) / 86400000 : Infinity;
+      if (days > 30) why.push(s.last_activity ? 'No scores entered in 30+ days' : 'No scores entered this term');
+    }
+    return why;
+  }
+
+  function lastMonths(n) {
+    const now = new Date();
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      out.push(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7));
+    }
+    return out;
+  }
+
+  function bar(pct, cls) {
+    const w = Math.max(0, Math.min(100, pct));
+    return `<div class="dash-bar ${cls || ''}"><span style="width:${w}%"></span></div>`;
+  }
+
+  function renderDashboard() {
+    const t = dash.totals;
+    const schools = dash.schools;
+    const avg = t.schools ? Math.round(t.students / t.schools) : 0;
+    const perTeacher = t.teachers ? Math.round(t.students / t.teachers) : 0;
+    const pinPct = t.pins_total ? Math.round((100 * t.pins_used) / t.pins_total) : 0;
+
+    const kpi = (label, value, sub) =>
+      `<div class="dash-kpi"><span>${esc(label)}</span><strong>${esc(value)}</strong><small>${esc(sub)}</small></div>`;
+    const kpis = [
+      kpi('Schools', nf.format(t.schools), `${t.active_schools} active${t.suspended_schools ? ' \u00b7 ' + t.suspended_schools + ' suspended' : ''}`),
+      kpi('Students', nf.format(t.students), `${avg} per school on average`),
+      kpi('Teachers', nf.format(t.teachers), t.teachers ? `${perTeacher} students per teacher` : 'No teachers yet'),
+      kpi('Classes', nf.format(t.classes), `${nf.format(t.subjects)} subjects`),
+      kpi('Result PINs', `${nf.format(t.pins_used)} / ${nf.format(t.pins_total)}`, `${pinPct}% used`)
+    ].join('');
+
+    const attention = schools.map(s => ({ s, why: attentionFor(s) })).filter(x => x.why.length);
+    const attentionHtml = attention.length
+      ? `<div class="dash-panel dash-attention"><h4>Needs attention (${attention.length})</h4><ul>${attention.map(({ s, why }) =>
+          `<li data-id="${s.id}"><b>${esc(s.name)}</b><span class="why">${esc(why.join(' \u00b7 '))}</span></li>`).join('')}</ul></div>`
+      : '';
+
+    const top = schools.filter(s => s.students > 0).slice(0, 8);
+    const maxStudents = Math.max(1, ...top.map(s => s.students));
+    const perSchool = top.length
+      ? `<div class="dash-bars">${top.map(s => `<div class="row"><span class="name" title="${esc(s.name)}">${esc(s.name)}</span>${bar((100 * s.students) / maxStudents)}<span class="val">${nf.format(s.students)}</span></div>`).join('')}</div>`
+      : '<p class="empty-note">No students registered yet.</p>';
+
+    const byMonth = new Map(dash.growth.map(g => [g.month, g.students]));
+    const months = lastMonths(12);
+    const maxMonth = Math.max(1, ...months.map(m => byMonth.get(m) || 0));
+    const growth = `<div class="dash-cols">${months.map(m => {
+      const v = byMonth.get(m) || 0;
+      const label = MONTH_NAMES[Number(m.slice(5, 7)) - 1];
+      return `<div class="dash-col" title="${esc(m)}: ${v}"><b>${v || ''}</b><i style="height:${Math.round((100 * v) / maxMonth) * 0.9}%"></i><em>${label}</em></div>`;
+    }).join('')}</div>` + (dash.undated_students
+      ? `<p class="dash-note">${nf.format(dash.undated_students)} student${dash.undated_students === 1 ? '' : 's'} added before dates were recorded ${dash.undated_students === 1 ? 'is' : 'are'} not shown in this chart.</p>`
+      : '');
+
+    document.getElementById('dashBody').innerHTML = `
+      <div class="dash-kpis">${kpis}</div>
+      ${attentionHtml}
+      <div class="dash-grid">
+        <div class="dash-panel"><h4>Students per school</h4>${perSchool}</div>
+        <div class="dash-panel"><h4>Students added per month (last 12 months)</h4>${growth}</div>
+      </div>
+      <p class="section-title">Schools</p>
+      <div class="dash-tools">
+        <input type="text" id="dashSearch" placeholder="Search by school name or code" value="${esc(dashFilter)}" oninput="dashFilterChanged(this.value)" />
+        <select id="dashSortSel" onchange="dashSortChanged(this.value)">
+          <option value="students">Most students</option>
+          <option value="name">Name (A to Z)</option>
+          <option value="activity">Latest activity</option>
+          <option value="newest">Newest school</option>
+        </select>
+      </div>
+      <div class="dash-table-wrap">
+        <table class="dash-table">
+          <thead><tr>
+            <th>School</th><th>Status</th><th class="num">Students</th><th class="num">Teachers</th><th class="num">Classes</th>
+            <th>Full-term results</th><th>Mid-term</th><th>PINs used</th><th>Last activity</th><th>Current term</th>
+          </tr></thead>
+          <tbody id="dashTableBody"></tbody>
+        </table>
+      </div>
+      <div id="dashDetail" class="dash-detail"></div>`;
+
+    document.getElementById('dashSortSel').value = dashSort;
+    renderDashTable();
+    document.querySelector('.dash-attention')?.addEventListener('click', e => {
+      const li = e.target.closest('li[data-id]');
+      if (li) showSchoolDetail(Number(li.dataset.id));
+    });
+    document.getElementById('dashTableBody').addEventListener('click', e => {
+      const tr = e.target.closest('tr[data-id]');
+      if (tr) showSchoolDetail(Number(tr.dataset.id));
+    });
+    document.getElementById('dashUpdated').textContent = 'Updated ' + new Date(dash.generated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function dashFilterChanged(value) { dashFilter = value; renderDashTable(); }
+  function dashSortChanged(value) { dashSort = value; renderDashTable(); }
+
+  function renderDashTable() {
+    const body = document.getElementById('dashTableBody');
+    if (!body || !dash) return;
+    const q = dashFilter.trim().toLowerCase();
+    let rows = dash.schools.filter(s => !q || s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q));
+    const sorters = {
+      students: (a, b) => b.students - a.students || a.name.localeCompare(b.name),
+      name: (a, b) => a.name.localeCompare(b.name),
+      activity: (a, b) => (new Date(b.last_activity || 0)) - (new Date(a.last_activity || 0)),
+      newest: (a, b) => new Date(b.created_at) - new Date(a.created_at)
+    };
+    rows = rows.slice().sort(sorters[dashSort] || sorters.students);
+
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--text-soft);padding:22px;">No schools match.</td></tr>`;
+      return;
+    }
+    body.innerHTML = rows.map(s => {
+      const active = s.status === 'active';
+      const term = s.term_configured ? `${esc(s.current_term)}<span class="sub">${esc(s.current_session)}</span>` : '<span class="dash-chip bad">Not set</span>';
+      return `<tr class="clickable" data-id="${s.id}">
+        <td><b>${esc(s.name)}</b><span class="sub">${esc(s.code)}</span></td>
+        <td><span class="dash-chip ${active ? 'ok' : 'bad'}">${active ? 'Active' : 'Suspended'}</span></td>
+        <td class="num">${nf.format(s.students)}</td>
+        <td class="num">${nf.format(s.teachers)}</td>
+        <td class="num">${nf.format(s.classes)}</td>
+        <td><div class="dash-mini">${bar(s.results_pct)}<small>${s.results_pct}%</small></div></td>
+        <td><div class="dash-mini">${bar(s.midterm_pct, 'warn')}<small>${s.midterm_pct}%</small></div></td>
+        <td class="num">${nf.format(s.pins_used)} / ${nf.format(s.pins_total)}</td>
+        <td>${esc(timeAgo(s.last_activity))}</td>
+        <td>${term}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function showSchoolDetail(id) {
+    dashDetailId = id;
+    await loadSchoolDetail(id, true);
+  }
+
+  async function loadSchoolDetail(id, scroll) {
+    const box = document.getElementById('dashDetail');
+    if (!box) return;
+    box.innerHTML = '<p class="empty-note">Loading school...</p>';
+    try {
+      const res = await apiFetch(`${API_BASE}/api/developer/stats/schools/${id}`);
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Could not load this school.');
+      const s = d.school;
+      const students = d.classes.reduce((n, c) => n + c.students, 0);
+      const pins = d.pins || { total: 0, unused: 0, active: 0, exhausted: 0 };
+      const termText = s.current_term && s.current_session ? `${s.current_term}, ${s.current_session}` : 'Current term not set';
+      const pct = (n, total) => (total ? Math.round((100 * n) / total) : 0);
+
+      const classRows = d.classes.length
+        ? d.classes.map(c => `<tr>
+            <td><b>${esc(c.class_name)}</b></td>
+            <td class="num">${nf.format(c.students)}</td>
+            <td><div class="dash-mini">${bar(pct(c.with_results, c.students))}<small>${pct(c.with_results, c.students)}%</small></div></td>
+            <td><div class="dash-mini">${bar(pct(c.with_midterm, c.students), 'warn')}<small>${pct(c.with_midterm, c.students)}%</small></div></td>
+          </tr>`).join('')
+        : '<tr><td colspan="4" style="text-align:center;color:var(--text-soft);padding:18px;">No students in this school yet.</td></tr>';
+
+      const contacts = d.officers.length
+        ? `<ul class="dash-contacts">${d.officers.map(o => `<li><b>${esc(o.name)}</b> <span>${esc(o.email)}</span></li>`).join('')}</ul>`
+        : '<p class="empty-note" style="text-align:left;padding:0 0 10px;">No exam officer account.</p>';
+
+      box.innerHTML = `<div class="dash-panel">
+        <div class="dash-detail-head">
+          <h3>${esc(s.name)}</h3>
+          <span class="dash-chip">${esc(s.code)}</span>
+          <span class="dash-chip ${s.status === 'active' ? 'ok' : 'bad'}">${s.status === 'active' ? 'Active' : 'Suspended'}</span>
+          <button onclick="closeSchoolDetail()">Close</button>
+        </div>
+        <p class="dash-note" style="margin:0 0 14px;">${esc(termText)} \u00b7 added ${esc(new Date(s.created_at).toLocaleDateString())}</p>
+        <div class="dash-kpis">
+          <div class="dash-kpi"><span>Students</span><strong>${nf.format(students)}</strong><small>${d.classes.length} class${d.classes.length === 1 ? '' : 'es'}</small></div>
+          <div class="dash-kpi"><span>Teachers</span><strong>${nf.format(d.teachers.total)}</strong><small>${nf.format(d.teachers.with_subjects)} with subjects assigned</small></div>
+          <div class="dash-kpi"><span>Result PINs</span><strong>${nf.format(pins.total)}</strong><small>${nf.format(pins.unused)} unused \u00b7 ${nf.format(pins.active)} in use \u00b7 ${nf.format(pins.exhausted)} used up</small></div>
+        </div>
+        <p class="section-title">Exam officer</p>
+        ${contacts}
+        <p class="section-title">Score entry by class (current term)</p>
+        <div class="dash-table-wrap"><table class="dash-table" style="min-width:520px;">
+          <thead><tr><th>Class</th><th class="num">Students</th><th>Full-term scores entered</th><th>Mid-term scores entered</th></tr></thead>
+          <tbody>${classRows}</tbody>
+        </table></div>
+      </div>`;
+      if (scroll) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) {
+      box.innerHTML = `<p class="empty-note" style="color:var(--fail);">${esc(err.message || 'Could not load this school.')}</p>`;
+    }
+  }
+
+  function closeSchoolDetail() {
+    dashDetailId = null;
+    const box = document.getElementById('dashDetail');
+    if (box) box.innerHTML = '';
+  }
+
+  // Buttons in "Manage Schools" carry the school in data attributes (nothing typed by a user is placed in JavaScript).
+  document.getElementById('schoolsList').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = Number(btn.dataset.id);
+    const name = btn.dataset.name;
+    switch (btn.dataset.action) {
+      case 'stats': dashDetailId = id; switchTab('dashboard'); break;
+      case 'reset': promptResetAdminPassword(id, name); break;
+      case 'toggle': toggleSchoolStatus(id, btn.dataset.status); break;
+      case 'delete': deleteSchool(id, name); break;
+    }
+  });
 </script>
 </body>
 </html>

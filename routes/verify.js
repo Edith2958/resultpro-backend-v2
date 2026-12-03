@@ -27,10 +27,13 @@ router.get('/:pin_code', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT p.code, p.max_uses, p.uses_count, p.student_id, p.first_used_at,
               s.surname, s.first_name, s.class,
-              sch.school_name, sch.logo_url, sch.motto
+              sc.name AS school_name,
+              COALESCE(NULLIF(sch.logo_url, ''), sc.logo_url) AS logo_url,
+              COALESCE(NULLIF(sch.motto, ''),    sc.motto)    AS motto
        FROM result_pins p
        LEFT JOIN students s ON s.id = p.student_id
-       LEFT JOIN school_settings sch ON sch.id = 1
+       LEFT JOIN schools sc ON sc.id = p.school_id
+       LEFT JOIN school_settings sch ON sch.school_id = p.school_id
        WHERE UPPER(p.code) = $1
        LIMIT 1`,
       [pinCode]

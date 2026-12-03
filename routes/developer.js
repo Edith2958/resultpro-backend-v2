@@ -3,24 +3,50 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
 const crypto = require('crypto');
+const { createToken, requireAuth, passwordVersion, safeEqual, invalidatePrincipal, invalidateSchool } = require('../utils/auth');
+const { loginProtection } = require('../utils/rateLimit');
+
+const requireDeveloper = requireAuth('developer');
+const { generateTempPassword } = require('../utils/passwords');
 
 // ==========================================
 // DEVELOPER LOGIN
 // ==========================================
-router.post('/login', async (req, res) => {
+router.post('/login', loginProtection((req) => req.body && req.body.email), async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) {
+  if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
     return res.status(400).json({ error: 'email and password are required' });
   }
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, email FROM developer_admins WHERE email = $1 AND password_hash = $2`,
-      [email, password]
+      `SELECT id, name, email, password_hash FROM developer_admins WHERE lower(email) = lower($1)`,
+      [email.trim()]
     );
-    if (rows.length === 0) {
-      return res.status(401).json({ error: 'Incorrect email or password' });
+    const admin = rows[0];
+
+    let ok = false;
+    let upgrade = false;
+    if (admin && admin.password_hash) {
+      if (admin.password_hash.startsWith('$2')) {
+        ok = await bcrypt.compare(password, admin.password_hash);
+      } else {
+        // Older accounts stored the password as plain text. Accept it once, then store a hash.
+        ok = safeEqual(admin.password_hash, password);
+        upgrade = ok;
+      }
     }
-    res.json({ admin: rows[0] });
+    if (!ok) return res.status(401).json({ error: 'Incorrect email or password' });
+
+    let currentHash = admin.password_hash;
+    if (upgrade) {
+      currentHash = await bcrypt.hash(password, 10);
+      await pool.query('UPDATE developer_admins SET password_hash = $1 WHERE id = $2', [currentHash, admin.id]);
+    }
+
+    res.json({
+      admin: { id: admin.id, name: admin.name, email: admin.email },
+      token: createToken({ sub: admin.id, role: 'developer', pv: passwordVersion(currentHash) })
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Login failed' });
@@ -40,8 +66,8 @@ function generatePinCode() {
   return code;
 }
 
-router.post('/pins/generate', async (req, res) => {
-  const { count, max_uses = 5, generated_by, school_id } = req.body;
+router.post('/pins/generate', requireDeveloper, async (req, res) => {
+  const { count, max_uses = 5, school_id } = req.body;
   
   if (!school_id) return res.status(400).json({ error: 'school_id is required to generate PINs' });
 
@@ -71,7 +97,7 @@ router.post('/pins/generate', async (req, res) => {
          VALUES ($1, $2, 0, $3, $4) 
          ON CONFLICT (code) DO NOTHING 
          RETURNING *`,
-        [code, maxUsesInt, generated_by || null, school_id]
+        [code, maxUsesInt, req.user.id, school_id]
       );
 
       if (rows.length > 0) {
@@ -90,7 +116,7 @@ router.post('/pins/generate', async (req, res) => {
   }
 });
 
-router.get('/pins', async (req, res) => {
+router.get('/pins', requireDeveloper, async (req, res) => {
   const { status, search, page = 1, pageSize = 25, school_id } = req.query;
   
   if (!school_id) return res.status(400).json({ error: 'school_id is required to view PINs' });
@@ -147,7 +173,7 @@ router.get('/pins', async (req, res) => {
 // ==========================================
 
 // Get all schools
-router.get('/schools', async (req, res) => {
+router.get('/schools', requireDeveloper, async (req, res) => {
   try {
     const { rows } = await pool.query('SELECT * FROM schools ORDER BY created_at DESC');
     res.json({ schools: rows });
@@ -158,7 +184,7 @@ router.get('/schools', async (req, res) => {
 });
 
 // Create a new school
-router.post('/schools', async (req, res) => {
+router.post('/schools', requireDeveloper, async (req, res) => {
   const { name, code, admin_email, admin_password } = req.body;
   
   if (!name || !code || !admin_email || !admin_password) {
@@ -182,8 +208,8 @@ router.post('/schools', async (req, res) => {
 
     // 3. Create the first Exam Officer for this school
     await client.query(
-      `INSERT INTO exam_officers (name, email, password_hash, school_id) 
-       VALUES ($1, $2, $3, $4)`,
+      `INSERT INTO exam_officers (name, email, password_hash, school_id, must_change_password)
+       VALUES ($1, $2, $3, $4, true)`,
       [name + ' Admin', admin_email.trim(), hashedPassword, school.id]
     );
 
@@ -200,7 +226,7 @@ router.post('/schools', async (req, res) => {
 });
 
 // Toggle school status (Suspend / Activate)
-router.put('/schools/:id/status', async (req, res) => {
+router.put('/schools/:id/status', requireDeveloper, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const { status } = req.body;
   
@@ -214,6 +240,7 @@ router.put('/schools/:id/status', async (req, res) => {
       [status, id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'School not found' });
+    invalidateSchool(id);   // suspending (or re-activating) takes effect for its users straight away
     res.json({ school: rows[0] });
   } catch (err) {
     console.error(err);
@@ -221,7 +248,7 @@ router.put('/schools/:id/status', async (req, res) => {
   }
 });
 // Delete a school permanently
-router.delete('/schools/:id', async (req, res) => {
+router.delete('/schools/:id', requireDeveloper, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   try {
     // Because of ON DELETE CASCADE in the database, deleting the school
@@ -230,8 +257,15 @@ router.delete('/schools/:id', async (req, res) => {
     
     if (rows.length === 0) return res.status(404).json({ error: 'School not found' });
     
-    res.json({ success: true, message: 'School and all associated data deleted.' });
+    res.json({ success: true, message: 'School deleted.' });
   } catch (err) {
+    // The database refuses to delete a school that still has students, teachers, an exam
+    // officer or any other records pointing at it. That is a safety feature: say so clearly.
+    if (err.code === '23503') {
+      return res.status(409).json({
+        error: 'This school still has accounts or records (exam officer, teachers, students, scores...). Suspend it instead, or remove its data first.'
+      });
+    }
     console.error(err);
     res.status(500).json({ error: 'Failed to delete school' });
   }
@@ -266,22 +300,21 @@ router.get('/public/school-lookup', async (req, res) => {
 // ==========================================
 // RESET EXAM OFFICER PASSWORD
 // ==========================================
-router.put('/schools/:schoolId/reset-admin-password', async (req, res) => {
+router.put('/schools/:schoolId/reset-admin-password', requireDeveloper, async (req, res) => {
   const schoolId = parseInt(req.params.schoolId, 10);
   const { admin_email } = req.body;
 
   if (!admin_email) return res.status(400).json({ error: 'admin_email is required' });
 
   try {
-    // 1. Generate default password and hash
-    const defaultPassword = 'password123';
-    const salt = await bcrypt.genSalt(10);
-    const newHash = await bcrypt.hash(defaultPassword, salt);
+    // 1. A random one-time password (not a fixed default such as "password123")
+    const temporaryPassword = generateTempPassword();
+    const newHash = await bcrypt.hash(temporaryPassword, 10);
 
-    // 2. Update the officer
+    // 2. Update the officer, who must choose a new password at next login
     const result = await pool.query(
-      `UPDATE exam_officers SET password_hash = $1 
-       WHERE email = $2 AND school_id = $3 RETURNING id, name, email`,
+      `UPDATE exam_officers SET password_hash = $1, must_change_password = true
+       WHERE lower(email) = lower($2) AND school_id = $3 RETURNING id, name, email`,
       [newHash, admin_email.trim(), schoolId]
     );
 
@@ -289,11 +322,187 @@ router.put('/schools/:schoolId/reset-admin-password', async (req, res) => {
       return res.status(404).json({ error: 'Exam officer not found for this school' });
     }
 
-    res.json({ success: true, message: `Password reset to: ${defaultPassword}`, officer: result.rows[0] });
+    invalidatePrincipal('exam_officer', result.rows[0].id);   // their old sessions stop working immediately
+
+    res.json({
+      success: true,
+      temporary_password: temporaryPassword,
+      message: 'Password reset. Give the officer the temporary password; they must choose a new one at login.',
+      officer: result.rows[0]
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Failed to reset password' });
   }
 });
+
+// ==========================================
+// DASHBOARD STATISTICS
+// ==========================================
+// All counts use ::int so the database driver returns numbers, not strings.
+router.get('/stats', requireDeveloper, async (req, res) => {
+  try {
+    const [schoolsRes, resultsRes, midRes, growthRes, undatedRes] = await Promise.all([
+      pool.query(
+        `SELECT s.id, s.name, s.code, s.status, s.created_at,
+                ss.current_term, ss.current_session,
+                COALESCE(st.n, 0)  AS students,
+                COALESCE(tc.n, 0)  AS teachers,
+                COALESCE(cl.n, 0)  AS classes,
+                COALESCE(sb.n, 0)  AS subjects,
+                COALESCE(p.total, 0)     AS pins_total,
+                COALESCE(p.used, 0)      AS pins_used,
+                COALESCE(p.exhausted, 0) AS pins_exhausted
+           FROM schools s
+           LEFT JOIN school_settings ss ON ss.school_id = s.id
+           LEFT JOIN (SELECT school_id, COUNT(*)::int AS n FROM students GROUP BY school_id) st ON st.school_id = s.id
+           LEFT JOIN (SELECT school_id, COUNT(*)::int AS n FROM teachers GROUP BY school_id) tc ON tc.school_id = s.id
+           LEFT JOIN (SELECT school_id, COUNT(*)::int AS n FROM classes  GROUP BY school_id) cl ON cl.school_id = s.id
+           LEFT JOIN (SELECT school_id, COUNT(*)::int AS n FROM subjects GROUP BY school_id) sb ON sb.school_id = s.id
+           LEFT JOIN (SELECT school_id,
+                             COUNT(*)::int AS total,
+                             (COUNT(*) FILTER (WHERE uses_count > 0))::int AS used,
+                             (COUNT(*) FILTER (WHERE uses_count >= max_uses))::int AS exhausted
+                        FROM result_pins GROUP BY school_id) p ON p.school_id = s.id
+          ORDER BY COALESCE(st.n, 0) DESC, s.name`
+      ),
+      // Full-term scores entered for each school's CURRENT term and session
+      pool.query(
+        `SELECT stu.school_id,
+                COUNT(DISTINCT r.student_id)::int AS students_with_results,
+                COUNT(*)::int AS result_rows,
+                MAX(r.updated_at) AS last_entry
+           FROM results r
+           JOIN students stu ON stu.id = r.student_id
+           JOIN school_settings ss ON ss.school_id = stu.school_id
+                                  AND ss.current_term = r.term AND ss.current_session = r.session
+          GROUP BY stu.school_id`
+      ),
+      pool.query(
+        `SELECT stu.school_id,
+                COUNT(DISTINCT m.student_id)::int AS students_with_midterm,
+                MAX(m.updated_at) AS last_entry
+           FROM mid_term_results m
+           JOIN students stu ON stu.id = m.student_id
+           JOIN school_settings ss ON ss.school_id = stu.school_id
+                                  AND ss.current_term = m.term AND ss.current_session = m.session
+          GROUP BY stu.school_id`
+      ),
+      pool.query(
+        `SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month, COUNT(*)::int AS students
+           FROM students
+          WHERE created_at >= date_trunc('month', now()) - interval '11 months'
+          GROUP BY 1 ORDER BY 1`
+      ),
+      pool.query('SELECT COUNT(*)::int AS n FROM students WHERE created_at IS NULL')
+    ]);
+
+    const full = new Map(resultsRes.rows.map((r) => [r.school_id, r]));
+    const mid = new Map(midRes.rows.map((r) => [r.school_id, r]));
+
+    const schools = schoolsRes.rows.map((s) => {
+      const f = full.get(s.id) || {};
+      const m = mid.get(s.id) || {};
+      const latest = [f.last_entry, m.last_entry].filter(Boolean).map((d) => new Date(d).getTime());
+      return {
+        ...s,
+        students_with_results: f.students_with_results || 0,
+        result_rows: f.result_rows || 0,
+        students_with_midterm: m.students_with_midterm || 0,
+        results_pct: s.students ? Math.round((100 * (f.students_with_results || 0)) / s.students) : 0,
+        midterm_pct: s.students ? Math.round((100 * (m.students_with_midterm || 0)) / s.students) : 0,
+        last_activity: latest.length ? new Date(Math.max(...latest)).toISOString() : null,
+        term_configured: Boolean(s.current_term && s.current_session)
+      };
+    });
+
+    const sum = (key) => schools.reduce((total, s) => total + (s[key] || 0), 0);
+    res.json({
+      generated_at: new Date().toISOString(),
+      totals: {
+        schools: schools.length,
+        active_schools: schools.filter((s) => s.status === 'active').length,
+        suspended_schools: schools.filter((s) => s.status !== 'active').length,
+        students: sum('students'),
+        teachers: sum('teachers'),
+        classes: sum('classes'),
+        subjects: sum('subjects'),
+        pins_total: sum('pins_total'),
+        pins_used: sum('pins_used'),
+        pins_exhausted: sum('pins_exhausted')
+      },
+      schools,
+      growth: growthRes.rows,
+      undated_students: undatedRes.rows[0].n
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load statistics' });
+  }
+});
+
+// One school in detail: students per class, score progress per class, PINs, contacts.
+router.get('/stats/schools/:id', requireDeveloper, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid school id' });
+  try {
+    const schoolRes = await pool.query(
+      `SELECT s.id, s.name, s.code, s.status, s.created_at, ss.current_term, ss.current_session
+         FROM schools s
+         LEFT JOIN school_settings ss ON ss.school_id = s.id
+        WHERE s.id = $1
+        ORDER BY ss.id DESC
+        LIMIT 1`,
+      [id]
+    );
+    if (schoolRes.rows.length === 0) return res.status(404).json({ error: 'School not found' });
+    const school = schoolRes.rows[0];
+
+    const [classesRes, pinsRes, officersRes, teachersRes] = await Promise.all([
+      pool.query(
+        `SELECT stu.class AS class_name,
+                COUNT(*)::int AS students,
+                (COUNT(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM results r
+                    WHERE r.student_id = stu.id AND r.term = $2::text AND r.session = $3::text)))::int AS with_results,
+                (COUNT(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM mid_term_results m
+                    WHERE m.student_id = stu.id AND m.term = $2::text AND m.session = $3::text)))::int AS with_midterm
+           FROM students stu
+          WHERE stu.school_id = $1
+          GROUP BY stu.class
+          ORDER BY stu.class`,
+        [id, school.current_term, school.current_session]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total,
+                (COUNT(*) FILTER (WHERE uses_count = 0))::int AS unused,
+                (COUNT(*) FILTER (WHERE uses_count > 0 AND uses_count < max_uses))::int AS active,
+                (COUNT(*) FILTER (WHERE uses_count >= max_uses))::int AS exhausted
+           FROM result_pins WHERE school_id = $1`,
+        [id]
+      ),
+      pool.query('SELECT name, email FROM exam_officers WHERE school_id = $1 ORDER BY id', [id]),
+      pool.query(
+        `SELECT COUNT(*)::int AS total,
+                (COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM teacher_subjects x WHERE x.teacher_id = t.id)))::int AS with_subjects
+           FROM teachers t WHERE t.school_id = $1`,
+        [id]
+      )
+    ]);
+
+    res.json({
+      school,
+      classes: classesRes.rows,
+      pins: pinsRes.rows[0],
+      officers: officersRes.rows,
+      teachers: teachersRes.rows[0]
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load school statistics' });
+  }
+});
+
 
 module.exports = router;

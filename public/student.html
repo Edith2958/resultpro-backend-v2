@@ -1688,6 +1688,14 @@
     } catch (e) {}
   })();
 </script>
+<style>
+/* Result slip view (the slip itself is drawn by result-slip.js inside the frame) */
+body.result-open .wrap { max-width: 880px; }
+#resultView.slip-mode { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.slip-frame { display: block; width: 100%; border: 0; background: transparent; min-height: 320px; }
+#resultView.slip-mode .result-actions { padding: 0 2px; }
+</style>
+<script src="/auth-client.js"></script>
 </head>
 <!-- PWA BACK BUTTON -->
 <style>
@@ -1832,79 +1840,8 @@
   <!-- RESULT VIEW (certificate) -->
   <div class="card" id="resultView">
 
-    <div class="cert-header">
-      <div class="cert-crest" id="certCrest">GS</div>
-      <p class="cert-school" id="certSchoolName">ResultPro Academy</p>
-      <p class="cert-title">Official Result</p>
-      <p class="cert-term" id="certTermLine">—</p>
-    </div>
-
-    <div class="cert-identity">
-      <div class="avatar" id="studentAvatar">--</div>
-      <div>
-        <p class="ci-name" id="studentName">—</p>
-        <p class="ci-meta" id="studentMeta">—</p>
-      </div>
-    </div>
-
-    <div class="stat-grid">
-      <div class="stat-box">
-        <p class="label" id="statTotalLabel">Total score</p>
-        <p class="value" id="statTotal">—</p>
-      </div>
-      <div class="stat-box">
-        <p class="label" id="statAverageLabel">Average</p>
-        <p class="value" id="statAverage">—</p>
-      </div>
-      <div class="stat-box">
-        <p class="label" id="statPositionLabel">Class position</p>
-        <p class="value" id="statPosition">—</p>
-      </div>
-      <div class="stat-box">
-        <p class="label" id="statAttendanceLabel">Attendance</p>
-        <p class="value" id="statAttendance">—</p>
-      </div>
-    </div>
-
-    <p class="results-section-title">Subject breakdown</p>
-
-    <!-- Desktop / print: table -->
-    <table class="result-table">
-      <thead>
-        <tr>
-          <th>Subject</th>
-          <th class="num">CA</th>
-          <th class="num">Exam</th>
-          <th class="num">Total</th>
-          <th class="num">Highest</th>
-          <th class="num">Pos</th>
-          <th class="num">Grade</th>
-        </tr>
-      </thead>
-      <tbody id="subjectsBody"></tbody>
-    </table>
-
-    <!-- Mobile: cards -->
-    <div class="result-cards" id="subjectsCards"></div>
-
-    <div class="comments-block" id="commentsBlock"></div>
-
-    <div class="verification-box" id="verificationBox" style="display:none;">
-      <div id="qrcode"></div>
-    </div>
-    <p class="verification-caption" id="pinUsageText"></p>
-
-    <div class="cert-footer">
-      <div class="cert-signature">
-        <div class="sig-line"></div>
-        <p class="sig-label">Principal's signature</p>
-        <p class="sig-sub" id="sigSchoolName">ResultPro Academy</p>
-      </div>
-      <div class="cert-issued">
-        Issued on<br>
-        <span class="ci-date" id="issuedDate">—</span>
-      </div>
-    </div>
+    <!-- The result slip (same design as the form teacher's slips) is drawn into this frame by result-slip.js -->
+    <iframe id="slipFrame" class="slip-frame" title="Result slip" scrolling="no"></iframe>
 
     <div class="result-actions" style="margin-top:24px;">
       <button class="secondary" onclick="printResult()">Print / Save as PDF</button>
@@ -1914,6 +1851,7 @@
 
 </div>
 
+<script src="/result-slip.js"></script>
 <script>
   // ============================================================
   // Theme preference — independent of student login/session data
@@ -1953,56 +1891,14 @@
     applyTheme(saved);
   })();
 
-  // Prepare a real image for printing. Browsers can omit dynamically
-  // drawn canvases from PDF output, so convert the QR canvas to a PNG first.
+  // Print only the result slip. It lives in its own frame, so nothing else on the
+  // page (buttons, header, login form) ends up on the paper.
   async function printResult() {
-    const container = document.getElementById('qrcode');
-    const verificationBox = document.getElementById('verificationBox');
-
-    if (verificationBox && getComputedStyle(verificationBox).display !== 'none' && container) {
-      let canvas = container.querySelector('canvas');
-      let image = container.querySelector('img');
-
-      // Give QRCode.js a brief chance to finish drawing if the result was
-      // opened and Print was tapped immediately.
-      for (let attempt = 0; !canvas && !image && attempt < 20; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        canvas = container.querySelector('canvas');
-        image = container.querySelector('img');
-      }
-
-      if (canvas) {
-        try {
-          const printImage = new Image();
-          printImage.alt = 'Result verification QR code';
-          printImage.width = canvas.width || 110;
-          printImage.height = canvas.height || 110;
-          printImage.src = canvas.toDataURL('image/png');
-          printImage.style.cssText = 'display:block;width:110px;height:110px;max-width:none;';
-          container.replaceChildren(printImage);
-          if (printImage.decode) {
-            try { await printImage.decode(); } catch (e) {}
-          } else {
-            await new Promise(resolve => {
-              if (printImage.complete) return resolve();
-              printImage.onload = resolve;
-              printImage.onerror = resolve;
-            });
-          }
-        } catch (error) {
-          console.warn('Could not prepare QR image for printing:', error);
-        }
-      } else if (image) {
-        image.style.display = 'block';
-        if (image.decode) {
-          try { await image.decode(); } catch (e) {}
-        }
-      }
-    }
-
-    // Allow the browser to paint the final QR image before opening print.
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    window.print();
+    const frame = document.getElementById('slipFrame');
+    if (!frame || !frame.contentWindow) return;
+    try { await frame.contentDocument.fonts.ready; } catch (e) {}
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
   }
 
   const API_BASE = window.location.origin;
@@ -2052,6 +1948,7 @@
   }
 
      function signOut() {
+    if (window.ResultProAuth) ResultProAuth.clear();
     clearSessionStudent();
     
     // Clear the form fields
@@ -2075,11 +1972,13 @@
     async function fetchInitialContext() {
     try {
       // 1. Load the branding based on the school code from the Gateway URL
+      let activeSchoolId = '';
       const code = window.hiddenSchoolCode;
       if (code) {
         const lookup = await fetch(`${API_BASE}/api/developer/public/school-lookup?code=${code}`);
         if (lookup.ok) {
           const lookupData = await lookup.json();
+          activeSchoolId = lookupData.school.id;
           const settingsRes = await fetch(`${API_BASE}/api/settings?school_id=${lookupData.school.id}`);
           if (settingsRes.ok) {
             const settingsData = await settingsRes.json();
@@ -2092,7 +1991,7 @@
       }
 
       // 2. Load the active session and term
-      const activeRes = await fetch(`${API_BASE}/api/student/active-session`);
+      const activeRes = await fetch(`${API_BASE}/api/student/active-session?school_id=${encodeURIComponent(activeSchoolId)}`);
       if (activeRes.ok) {
         const active = await activeRes.json();
         if (active.term) {
@@ -2122,8 +2021,6 @@
     if (!school) return;
     if (school.school_name) {
       document.getElementById('headerSchoolName').textContent = school.school_name;
-      document.getElementById('certSchoolName').textContent = school.school_name;
-      document.getElementById('sigSchoolName').textContent = school.school_name;
     }
     if (school.motto) {
       document.getElementById('headerSchoolMotto').textContent = school.motto;
@@ -2141,14 +2038,6 @@
       headerCrest.innerHTML = `<img src="${getPhotoUrl(school.logo_url)}" alt="Logo" />`;
     } else if (school.school_name) {
       headerCrest.textContent = school.school_name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
-    }
-
-    // Certificate crest
-    const certCrest = document.getElementById('certCrest');
-    if (school.logo_url) {
-      certCrest.innerHTML = `<img src="${getPhotoUrl(school.logo_url)}" alt="Logo" />`;
-    } else if (school.school_name) {
-      certCrest.textContent = school.school_name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
     }
   }
 
@@ -2178,11 +2067,11 @@
     clearInterval(releaseCountdownInterval);
     const el = document.getElementById('releaseCountdown');
     const textEl = document.getElementById('releaseCountdownText');
-    const isFullTerm = document.getElementById('resultType').value === 'fullterm';
+    const isMidterm = document.getElementById('resultType').value === 'midterm';
     const term = document.getElementById('termSelect').value;
     const session = document.getElementById('sessionInput').value.trim();
 
-    if (!isFullTerm || !session) { el.style.display = 'none'; return; }
+    if (!session) { el.style.display = 'none'; return; }
 
     try {
       const code = window.hiddenSchoolCode;
@@ -2191,7 +2080,7 @@
       
       const res = await fetch(`${API_BASE}/api/term-settings?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}&school_id=${lookupData.school.id}`);
       const data = await res.json();
-      const releaseAt = data.settings?.result_release_at;
+      const releaseAt = isMidterm ? data.settings?.midterm_release_at : data.settings?.result_release_at;
 
       if (!releaseAt || new Date(releaseAt) <= new Date()) {
         el.style.display = 'none';
@@ -2204,7 +2093,7 @@
       function tick() {
         const diff = releaseDate - new Date();
         if (diff <= 0) {
-          textEl.textContent = `Results are now available!`;
+          textEl.textContent = isMidterm ? 'Mid-term results are now available!' : 'Results are now available!';
           clearInterval(releaseCountdownInterval);
           return;
         }
@@ -2216,6 +2105,7 @@
         let timeStr = '';
         if (days > 0) timeStr += `${days}d `;
         timeStr += `${hours}h ${mins}m ${secs}s until release`;
+        if (isMidterm) timeStr = 'Mid-term results: ' + timeStr;
         textEl.textContent = timeStr;
       }
       tick();
@@ -2399,6 +2289,12 @@
         document.getElementById('loginView').style.display = 'block';
         return;
       }
+      if (resultRes.status === 429 && resultData.error) {
+        // Too many wrong PIN attempts: say so, instead of pretending there is no result.
+        showError(resultData.error);
+        document.getElementById('loginView').style.display = 'block';
+        return;
+      }
       if (resultRes.status === 403 && resultData.fee_hold) {
         showError(resultData.error);
         document.getElementById('loginView').style.display = 'block';
@@ -2443,264 +2339,97 @@
   // ============================================================
   // Render full-term result
   // ============================================================
-  function renderResult(data) {
+  // The slip is drawn by result-slip.js inside an <iframe>, so it looks exactly like the
+  // form teacher's slips and prints on its own.
+  function fitSlipFrame() {
+    const frame = document.getElementById('slipFrame');
+    try {
+      const doc = frame.contentDocument;
+      const root = doc && doc.querySelector('.slip-doc');
+      if (root) frame.style.height = Math.ceil(root.getBoundingClientRect().height) + 4 + 'px';
+    } catch (e) {}
+  }
+  window.addEventListener('resize', fitSlipFrame);
+
+  function showSlip(opts) {
     document.getElementById('emptyState').style.display = 'none';
-    document.getElementById('resultView').style.display = 'block';
+    const view = document.getElementById('resultView');
+    view.classList.add('slip-mode');
+    document.body.classList.add('result-open');
+    view.style.display = 'block';
     enterResultView();
+    const frame = document.getElementById('slipFrame');
+    frame.onload = () => {
+      fitSlipFrame();
+      try {
+        frame.contentDocument.fonts.ready.then(fitSlipFrame);
+        // the logo, photo and QR code can change the height once they have loaded
+        frame.contentDocument.querySelectorAll('img').forEach((img) => img.addEventListener('load', fitSlipFrame));
+      } catch (e) {}
+    };
+    frame.srcdoc = ResultSlip.buildDocument(Object.assign({ photoUrl: getPhotoUrl }, opts));
+  }
 
-    // Crest and school name in cert header
-    if (data.school?.school_name) {
-      document.getElementById('certSchoolName').textContent = data.school.school_name;
-      document.getElementById('sigSchoolName').textContent = data.school.school_name;
-    }
-    if (data.school?.logo_url) {
-      document.getElementById('certCrest').innerHTML =
-        `<img src="${getPhotoUrl(data.school.logo_url)}" alt="Logo" />`;
-    } else if (data.school?.school_name) {
-      document.getElementById('certCrest').textContent =
-        data.school.school_name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
-    }
-
-    document.getElementById('certTermLine').textContent = `${data.term}, ${data.session}`;
-
-    // Avatar
-    const avatarEl = document.getElementById('studentAvatar');
-    if (data.student.photo_url) {
-      avatarEl.innerHTML = `<img src="${getPhotoUrl(data.student.photo_url)}" alt="${data.student.name}" />`;
-    } else {
-      avatarEl.textContent = getInitials(data.student.name);
-    }
-    document.getElementById('studentName').textContent = data.student.name;
-    document.getElementById('studentMeta').textContent =
-      `${data.student.class} · Admission no. ${data.student.admission_no}`;
-
-    // Stats
-    document.getElementById('statTotalLabel').textContent = 'Total score';
-    document.getElementById('statAverageLabel').textContent = 'Average';
-    document.getElementById('statPositionLabel').textContent = 'Class position';
-    document.getElementById('statAttendanceLabel').textContent = 'Attendance';
-    document.getElementById('statTotal').textContent = `${data.summary.total_score} / ${data.summary.max_obtainable}`;
-    document.getElementById('statAverage').textContent = `${data.summary.average}%`;
-    document.getElementById('statPosition').textContent = `${data.summary.class_position} of ${data.summary.class_size}`;
-    document.getElementById('statAttendance').textContent = data.attendance
-      ? `${data.attendance.present} / ${data.attendance.total_days}`
-      : 'Not recorded';
-
-    // Ensure table header is in the full-term layout (in case midterm was shown first)
-    document.querySelector('#resultView .result-table thead').innerHTML = `
-      <tr>
-        <th>Subject</th>
-        <th class="num">CA</th>
-        <th class="num">Exam</th>
-        <th class="num">Total</th>
-        <th class="num">Highest</th>
-        <th class="num">Pos</th>
-        <th class="num">Grade</th>
-      </tr>`;
-
-    // Table rows
-    const tbody = document.getElementById('subjectsBody');
-    tbody.innerHTML = '';
-    data.subjects.forEach((s, i) => {
-      const tr = document.createElement('tr');
-      tr.style.setProperty('--i', i);
-      tr.innerHTML = `
-        <td>${s.subject_name}</td>
-        <td class="num">${s.ca}</td>
-        <td class="num">${s.exam}</td>
-        <td class="num"><strong>${s.total}</strong></td>
-        <td class="num">${s.highest ?? '—'}</td>
-        <td class="num">${s.position ?? '—'}</td>
-        <td class="num"><span class="grade-pill grade-${s.grade}">${s.grade || '—'}</span></td>
-      `;
-      tbody.appendChild(tr);
-    });
-
-    // Mobile cards
-    const cardsContainer = document.getElementById('subjectsCards');
-    cardsContainer.innerHTML = '';
-    data.subjects.forEach((s, i) => {
-      const card = document.createElement('div');
-      card.className = 'result-card';
-      card.style.setProperty('--i', i);
-      card.innerHTML = `
-        <div class="rc-head">
-          <span class="rc-subject">${s.subject_name}</span>
-          <span class="grade-pill grade-${s.grade}">${s.grade || '—'}</span>
-        </div>
-        <div class="rc-grid">
-          <div class="rc-cell">
-            <p class="lbl">CA</p>
-            <p class="val">${s.ca}</p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Exam</p>
-            <p class="val">${s.exam}</p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Total</p>
-            <p class="val"><strong>${s.total}</strong></p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Pos</p>
-            <p class="val">${s.position ?? '—'}</p>
-          </div>
-        </div>
-      `;
-      cardsContainer.appendChild(card);
-    });
-
-    // Comments
-    const commentsBlock = document.getElementById('commentsBlock');
-    if (data.comments && (data.comments.form_teacher || data.comments.principal)) {
-      commentsBlock.innerHTML = `
-        ${data.comments.form_teacher ? `
-          <p class="comment-label">Form teacher's comment</p>
-          <p class="comment-text">${data.comments.form_teacher}</p>` : ''}
-        ${data.comments.principal ? `
-          <p class="comment-label">Principal's comment</p>
-          <p class="comment-text">${data.comments.principal}</p>` : ''}
-      `;
-    } else {
-      commentsBlock.innerHTML = '';
-    }
-
-    // Issued date
-    document.getElementById('issuedDate').textContent = new Date().toLocaleDateString(undefined, {
-      year: 'numeric', month: 'long', day: 'numeric'
-    });
-
-    // QR
-    if (data.pin_usage) {
-      document.getElementById('verificationBox').style.display = 'block';
-      const qrcodeContainer = document.getElementById('qrcode');
-      qrcodeContainer.innerHTML = '';
-
-      const verifyUrl = `${API_BASE}/verify?pin=${encodeURIComponent(data.pin_usage.code)}`;
-      new QRCode(qrcodeContainer, {
-        text: verifyUrl,
-        width: 110,
-        height: 110,
-      });
-
-      document.getElementById('pinUsageText').innerHTML =
-        `Scan to verify this result · ${data.pin_usage.uses_count} of ${data.pin_usage.max_uses} PIN uses`;
-    } else {
-      document.getElementById('verificationBox').style.display = 'none';
+  // Draws the verification QR code off-screen and returns it as an image (data URL),
+  // so it prints reliably inside the slip.
+  async function makeQrDataUrl(text) {
+    if (typeof QRCode === 'undefined') return '';
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:fixed;left:-9999px;top:0;';
+    document.body.appendChild(holder);
+    try {
+      new QRCode(holder, { text, width: 110, height: 110 });
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const canvas = holder.querySelector('canvas');
+        if (canvas && canvas.width) {
+          try { return canvas.toDataURL('image/png'); } catch (e) {}
+        }
+        const img = holder.querySelector('img');
+        if (img && img.src && img.src.startsWith('data:')) return img.src;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return '';
+    } finally {
+      holder.remove();
     }
   }
 
-  // ============================================================
-  // Render mid-term result
-  // ============================================================
+  async function renderResult(data) {
+    let verification = null;
+    if (data.pin_usage) {
+      const qr = await makeQrDataUrl(`${API_BASE}/verify?pin=${encodeURIComponent(data.pin_usage.code)}`);
+      verification = {
+        qr,
+        text: `Scan to verify this result. This PIN has been used ${data.pin_usage.uses_count} of ${data.pin_usage.max_uses} times.`
+      };
+    }
+    showSlip({
+      kind: 'full',
+      school: data.school,
+      student: data.student,
+      term: data.term,
+      session: data.session,
+      subjects: data.subjects,
+      summary: data.summary,
+      attendance: data.attendance,
+      comments: data.comments,
+      verification
+    });
+  }
+
   function renderMidTermResult(data) {
-    document.getElementById('emptyState').style.display = 'none';
-    document.getElementById('resultView').style.display = 'block';
-    document.getElementById('verificationBox').style.display = 'none';
-    enterResultView();
-
-    if (data.school?.school_name) {
-      document.getElementById('certSchoolName').textContent = data.school.school_name;
-      document.getElementById('sigSchoolName').textContent = data.school.school_name;
-    }
-    if (data.school?.logo_url) {
-      document.getElementById('certCrest').innerHTML =
-        `<img src="${getPhotoUrl(data.school.logo_url)}" alt="Logo" />`;
-    } else if (data.school?.school_name) {
-      document.getElementById('certCrest').textContent =
-        data.school.school_name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
-    }
-
-    document.getElementById('certTermLine').textContent = `${data.term}, ${data.session} (Mid-term)`;
-
-    const avatarEl = document.getElementById('studentAvatar');
-    if (data.student.photo_url) {
-      avatarEl.innerHTML = `<img src="${getPhotoUrl(data.student.photo_url)}" alt="${data.student.name}" />`;
-    } else {
-      avatarEl.textContent = getInitials(data.student.name);
-    }
-    document.getElementById('studentName').textContent = data.student.name;
-    document.getElementById('studentMeta').textContent =
-      `${data.student.class} · Admission no. ${data.student.admission_no}`;
-
-    document.getElementById('statTotalLabel').textContent = 'Passed';
-    document.getElementById('statAverageLabel').textContent = 'Subjects';
-    document.getElementById('statPositionLabel').textContent = 'Total subjects';
-    document.getElementById('statAttendanceLabel').textContent = 'Session';
-    const passed = data.subjects.filter(s => s.remark === 'Pass').length;
-    document.getElementById('statTotal').textContent = `${passed} / ${data.subjects.length}`;
-    document.getElementById('statAverage').textContent = `${passed}`;
-    document.getElementById('statPosition').textContent = `${data.subjects.length}`;
-    document.getElementById('statAttendance').textContent = data.session;
-
-    // Table header for midterm
-    document.querySelector('#resultView .result-table thead').innerHTML = `
-      <tr>
-        <th>Subject</th>
-        <th class="num">Assignment</th>
-        <th class="num">Test</th>
-        <th class="num">Total</th>
-        <th class="num">Remark</th>
-      </tr>`;
-
-    const tbody = document.getElementById('subjectsBody');
-    tbody.innerHTML = '';
-    data.subjects.forEach((s, i) => {
-      const tr = document.createElement('tr');
-      tr.style.setProperty('--i', i);
-      const remarkClass = s.remark === 'Pass' ? 'grade-A' : s.remark === 'Fail' ? 'grade-F' : '';
-      tr.innerHTML = `
-        <td>${s.subject_name}</td>
-        <td class="num">${s.assignment ?? '—'}</td>
-        <td class="num">${s.test ?? '—'}</td>
-        <td class="num"><strong>${s.total ?? '—'}</strong></td>
-        <td class="num"><span class="grade-pill ${remarkClass}">${s.remark || '—'}</span></td>
-      `;
-      tbody.appendChild(tr);
-    });
-
-    // Mobile cards
-    const cardsContainer = document.getElementById('subjectsCards');
-    cardsContainer.innerHTML = '';
-    data.subjects.forEach((s, i) => {
-      const card = document.createElement('div');
-      card.className = 'result-card';
-      card.style.setProperty('--i', i);
-      const remarkClass = s.remark === 'Pass' ? 'grade-A' : s.remark === 'Fail' ? 'grade-F' : '';
-      card.innerHTML = `
-        <div class="rc-head">
-          <span class="rc-subject">${s.subject_name}</span>
-          <span class="grade-pill ${remarkClass}">${s.remark || '—'}</span>
-        </div>
-        <div class="rc-grid">
-          <div class="rc-cell">
-            <p class="lbl">Assignment</p>
-            <p class="val">${s.assignment ?? '—'}</p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Test</p>
-            <p class="val">${s.test ?? '—'}</p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Total</p>
-            <p class="val"><strong>${s.total ?? '—'}</strong></p>
-          </div>
-          <div class="rc-cell">
-            <p class="lbl">Remark</p>
-            <p class="val">${s.remark || '—'}</p>
-          </div>
-        </div>
-      `;
-      cardsContainer.appendChild(card);
-    });
-
-    document.getElementById('commentsBlock').innerHTML = '';
-    document.getElementById('issuedDate').textContent = new Date().toLocaleDateString(undefined, {
-      year: 'numeric', month: 'long', day: 'numeric'
+    showSlip({
+      kind: 'midterm',
+      school: data.school,
+      student: data.student,
+      term: data.term,
+      session: data.session,
+      subjects: data.subjects
     });
   }
 
   function backToLogin() {
+    document.body.classList.remove('result-open');
     document.getElementById('resultView').style.display = 'none';
     document.getElementById('emptyState').style.display = 'none';
     document.getElementById('loginView').style.display = 'block';

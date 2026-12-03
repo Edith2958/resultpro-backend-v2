@@ -1,29 +1,17 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
-const { upload } = require('../config/cloudinary');
+const { upload, isUploadRejection } = require('../config/cloudinary');
+const { requireAuth } = require('../utils/auth');
+const { getSchoolProfile } = require('../utils/schoolInfo');
 
 router.get('/', async (req, res) => {
   const { school_id } = req.query;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   try {
-    const { rows } = await pool.query(
-      `SELECT s.name AS school_name, st.school_address, st.school_phone, st.school_email, st.logo_url, st.motto
-       FROM schools s
-       LEFT JOIN school_settings st ON st.school_id = s.id
-       WHERE s.id = $1`,
-      [school_id]
-    );
-    
-    if (rows.length === 0) return res.status(404).json({ error: 'School not found' });
-    
-    const settings = rows[0];
-    settings.school_address = settings.school_address || '';
-    settings.school_phone = settings.school_phone || '';
-    settings.school_email = settings.school_email || '';
-    settings.logo_url = settings.logo_url || '';
-    settings.motto = settings.motto || '';
+    const settings = await getSchoolProfile(pool, school_id);
+    if (!settings) return res.status(404).json({ error: 'School not found' });
 
     res.json({ settings });
   } catch (err) {
@@ -32,12 +20,27 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.post('/', upload.single('logo'), async (req, res) => {
-  const { school_name, school_address, school_phone, school_email, motto, school_id } = req.body;
-  if (!school_id) return res.status(400).json({ error: 'school_id is required' });
-  
+// Accepts the logo file, answering clearly when it is too big or the wrong type.
+function acceptLogo(req, res, next) {
+  upload.single('logo')(req, res, (err) => {
+    if (!err) return next();
+    if (isUploadRejection(err)) {
+      return res.status(400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'That image is too large (maximum 5 MB).' : err.message });
+    }
+    console.error('Logo upload failed:', err);
+    return res.status(500).json({ error: 'Upload failed. Please try again.' });
+  });
+}
+
+// Only a logged-in exam officer can change settings, and only for their own school. The login
+// check runs BEFORE the file is accepted, so nobody can upload to your storage anonymously.
+router.post('/', requireAuth('exam_officer'), acceptLogo, async (req, res) => {
+  const { school_name, school_address, school_phone, school_email, motto } = req.body;
+  const school_id = req.user.school_id;
+
   try {
-    let logo_url = req.body.logo_url || '';
+    // An address typed into the request is only kept if it is a normal web address.
+    let logo_url = /^https?:\/\//i.test(req.body.logo_url || '') ? req.body.logo_url : '';
     if (req.file) {
       logo_url = req.file.path || req.file.secure_url;
     }
