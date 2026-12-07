@@ -293,7 +293,43 @@
 .dash-chip.bad { background: var(--fail-bg); color: var(--fail); }
 .dash-contacts { margin: 0 0 14px; padding: 0; list-style: none; font-size: 13px; color: var(--text); }
 .dash-contacts span { color: var(--text-soft); }
+/* ---------- ID card printing ---------- */
+#cardOverlay { position: fixed; inset: 0; z-index: 9000; background: #cfd8d2; overflow: auto; }
+#cardOverlay .cards-bar { position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; background: var(--card); border-bottom: 1px solid var(--border); }
+#cardOverlay .cards-bar .grow { flex: 1; min-width: 200px; font-size: 13px; color: var(--text); font-weight: 700; }
+#cardOverlay .cards-bar button { width: auto; padding: 8px 16px; }
+#cardOverlay .cards-warn { padding: 8px 14px; background: var(--warn-bg); color: var(--text); font-size: 13px; border-bottom: 1px solid var(--border); }
+.card-sheet { width: 210mm; height: 297mm; margin: 14px auto; padding: 7.5mm 17.4mm; background: #fff; display: grid; grid-template-columns: repeat(2, 85.6mm); grid-auto-rows: 54mm; gap: 3mm 4mm; align-content: start; box-shadow: 0 4px 18px rgba(0,0,0,.18); break-after: page; page-break-after: always; }
+.idcard { width: 85.6mm; height: 54mm; border: .2mm dashed #9aa7a0; border-radius: 3mm; overflow: hidden; display: flex; flex-direction: column; background: #fff; color: #10231a; font-family: 'Nunito', Arial, sans-serif; }
+.idc-head { display: flex; align-items: center; gap: 2mm; padding: 1.6mm 3mm; background: #176345; color: #fff; }
+.idc-logo { width: 8mm; height: 8mm; flex: 0 0 8mm; border-radius: 1.6mm; background: #fff; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 3.2mm; font-weight: 800; color: #176345; }
+.idc-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.idc-school { flex: 1; min-width: 0; font-size: 3.3mm; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.idc-title { font-size: 2.1mm; letter-spacing: .25mm; opacity: .9; font-weight: 700; display: block; margin-top: .3mm; }
+.idc-body { flex: 1; display: flex; gap: 2.6mm; padding: 2.2mm 3mm 0; min-height: 0; }
+.idc-photo { width: 22mm; height: 28mm; flex: 0 0 22mm; border: .3mm solid #c8d4cd; border-radius: 1.6mm; overflow: hidden; background: #e8efea; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 6mm; color: #6b7f74; }
+.idc-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.idc-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .7mm; }
+.idc-name { font-size: 3.6mm; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.idc-row { font-size: 2.7mm; line-height: 1.3; color: #2a4033; overflow-wrap: anywhere; }
+.idc-row b { color: #10231a; }
+.idc-qr { width: 19mm; flex: 0 0 19mm; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; }
+.idc-qr svg { width: 19mm; height: 19mm; display: block; }
+.idc-qr small { font-size: 1.8mm; color: #51675b; margin-top: .3mm; text-align: center; line-height: 1.1; }
+.idc-foot { font-size: 2mm; text-align: center; padding: 0 2mm 1.3mm; color: #51675b; }
+@media print {
+  @page { size: A4 portrait; margin: 0; }
+  body.printing-cards > *:not(#cardOverlay) { display: none !important; }
+  html, body.printing-cards { background: #fff !important; margin: 0 !important; padding: 0 !important; min-height: 0 !important; height: auto !important; display: block !important; }
+  #cardOverlay { position: static !important; overflow: visible !important; background: #fff !important; }
+  #cardOverlay .cards-bar, #cardOverlay .cards-warn { display: none !important; }
+  /* A sheet exactly as tall as the paper spills a blank page; keep it a hair shorter, and no break after the last. */
+  .card-sheet { margin: 0 !important; box-shadow: none !important; height: 295mm !important; overflow: hidden; break-inside: avoid; page-break-inside: avoid; }
+  .card-sheet:last-child { break-after: auto !important; page-break-after: auto !important; }
+  .idcard, .idc-head, .idc-photo, .idc-logo { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
 </style>
+<script src="/vendor/qr-encoder.js"></script>
 </head>
 <body>
 
@@ -340,6 +376,7 @@
       <button id="tabBtn-dashboard" class="active" onclick="switchTab('dashboard')">Dashboard</button>
       <button id="tabBtn-generate" onclick="switchTab('generate')">Generate PINs</button>
       <button id="tabBtn-view" onclick="switchTab('view')">All PINs</button>
+      <button id="tabBtn-cards" onclick="switchTab('cards')">ID Cards</button>
       <button id="tabBtn-schools" onclick="switchTab('schools')">Manage Schools</button>
     </div>
 
@@ -351,6 +388,23 @@
         <button class="primary dash-refresh" onclick="loadDashboard()">Refresh</button>
       </div>
       <div id="dashBody"><p class="empty-note">Loading statistics...</p></div>
+    </div>
+
+    <!-- ID CARDS -->
+    <div id="tab-cards" style="display:none;">
+      <p class="section-title">Student ID cards</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 14px;">Prints 10 credit-card-size cards on each A4 sheet, for active students only. Each card has a QR code that opens the public "valid student" page.</p>
+
+      <label for="cardSchool">School</label>
+      <select id="cardSchool" onchange="cardsSchoolChanged()"></select>
+
+      <label for="cardClass">Class</label>
+      <select id="cardClass"><option value="">All classes</option></select>
+
+      <label for="cardSession">Session printed on the card</label>
+      <input type="text" id="cardSession" placeholder="e.g. 2026/2027" oninput="this.dataset.touched='1'" />
+
+      <button class="primary" style="margin-top:14px;" onclick="prepareIdCards()">Preview cards</button>
     </div>
 
     <!-- GENERATE -->
@@ -494,7 +548,7 @@
   }
 
   function switchTab(tab) {
-    ['dashboard', 'generate', 'view', 'schools'].forEach(t => {
+    ['dashboard', 'generate', 'view', 'cards', 'schools'].forEach(t => {
       const el = document.getElementById('tab-' + t);
       if (t === tab) {
         el.style.display = 'block';
@@ -507,6 +561,7 @@
     
     if (tab === 'dashboard') loadDashboard();
     if (tab === 'view') searchPins();
+    if (tab === 'cards') cardsSchoolChanged();
     if (tab === 'schools') loadSchools();
   }
 
@@ -522,11 +577,128 @@
       
       document.getElementById('genSchoolSelect').innerHTML = allSchools.length ? options : noSchools;
       document.getElementById('viewSchoolSelect').innerHTML = allSchools.length ? options : noSchools;
+      document.getElementById('cardSchool').innerHTML = allSchools.length ? options : noSchools;
     } catch (err) {
       console.error('Failed to load schools for dropdowns', err);
     }
   }
 
+  /* ---------------- ID CARDS ---------------- */
+  const CARDS_PER_SHEET = 10;   // 2 columns x 5 rows of credit-card size (85.6 x 54 mm) on A4
+
+  async function cardsSchoolChanged() {
+    const id = document.getElementById('cardSchool').value;
+    const classSelect = document.getElementById('cardClass');
+    classSelect.innerHTML = '<option value="">All classes</option>';
+    if (!id) return;
+    try {
+      const res = await apiFetch(`${API_BASE}/api/developer/stats/schools/${id}`);
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Could not load classes.');
+      classSelect.innerHTML = '<option value="">All classes</option>' +
+        d.classes.map(c => `<option value="${esc(c.class_name)}">${esc(c.class_name)} (${c.students})</option>`).join('');
+      const session = document.getElementById('cardSession');
+      if (!session.dataset.touched) session.value = d.school.current_session || '';
+    } catch (err) {
+      showToast(err.message || 'Could not load classes.');
+    }
+  }
+
+  function initialsOf(text) {
+    const parts = String(text || '').trim().split(/\s+/).filter(Boolean);
+    return (parts.slice(0, 2).map(p => p.charAt(0)).join('') || '?').toUpperCase();
+  }
+
+  function pictureHtml(url, fallbackText) {
+    return /^https?:\/\//i.test(url || '')
+      ? `<img src="${esc(url)}" alt="" referrerpolicy="no-referrer">`
+      : esc(initialsOf(fallbackText));
+  }
+
+  // One credit-card-size ID card. Every piece of text is escaped. The QR holds the random card code.
+  function idCardHtml(student, school, baseUrl, session) {
+    const url = `${baseUrl}/verify-student?c=${encodeURIComponent(student.card_code)}`;
+    const qr = ResultProQR.toSvg(url, { level: 'M', margin: 1 });
+    const fullName = [student.surname, student.first_name, student.middle_name].filter(Boolean).join(' ');
+    return `<div class="idcard">
+      <div class="idc-head">
+        <span class="idc-logo">${pictureHtml(school.logo_url, school.name)}</span>
+        <span class="idc-school">${esc(school.name)}<span class="idc-title">STUDENT ID CARD</span></span>
+      </div>
+      <div class="idc-body">
+        <div class="idc-photo">${pictureHtml(student.photo_url, fullName)}</div>
+        <div class="idc-info">
+          <div class="idc-name">${esc(fullName)}</div>
+          <div class="idc-row">Class: <b>${esc(student.class)}</b></div>
+          <div class="idc-row">Adm. No: <b>${esc(student.admission_no)}</b></div>
+          ${session ? `<div class="idc-row">Session: <b>${esc(session)}</b></div>` : ''}
+        </div>
+        <div class="idc-qr">${qr}<small>Scan to verify</small></div>
+      </div>
+      <div class="idc-foot">This card is valid only while the QR code confirms it.</div>
+    </div>`;
+  }
+
+  async function prepareIdCards() {
+    const id = document.getElementById('cardSchool').value;
+    if (!id) return showToast('Please select a school first.');
+    const className = document.getElementById('cardClass').value;
+    const session = document.getElementById('cardSession').value.trim();
+    try {
+      const res = await apiFetch(`${API_BASE}/api/developer/schools/${id}/id-cards${className ? '?class=' + encodeURIComponent(className) : ''}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load the students.');
+      if (!data.students.length) return showToast('No active students found for that selection.');
+      openCardOverlay(data, session);
+    } catch (err) {
+      showToast(err.message || 'Could not prepare the cards.');
+    }
+  }
+
+  function closeCardOverlay() {
+    const old = document.getElementById('cardOverlay');
+    if (old) old.remove();
+    document.body.classList.remove('printing-cards');
+  }
+
+  function openCardOverlay(data, session) {
+    closeCardOverlay();
+    const students = data.students;
+    const sheets = [];
+    for (let i = 0; i < students.length; i += CARDS_PER_SHEET) {
+      const cards = students.slice(i, i + CARDS_PER_SHEET).map(s => idCardHtml(s, data.school, data.base_url, session)).join('');
+      sheets.push(`<div class="card-sheet">${cards}</div>`);
+    }
+
+    const noPhoto = students.filter(s => !/^https?:\/\//i.test(s.photo_url || '')).length;
+    const temporaryAddress = /onrender\.com|localhost|127\.0\.0\.1/i.test(data.base_url) || !/^https:/i.test(data.base_url);
+    const warnings = [];
+    if (temporaryAddress) warnings.push(`The QR codes point to ${esc(data.base_url)}. That looks temporary. If your web address changes later, these printed cards will stop working. For a real print run, set PUBLIC_BASE_URL to your permanent domain first.`);
+    if (noPhoto) warnings.push(`${noPhoto} student${noPhoto === 1 ? ' has' : 's have'} no photo. Their card shows initials instead.`);
+
+    const overlay = document.createElement('div');
+    overlay.id = 'cardOverlay';
+    overlay.innerHTML = `
+      <div class="cards-bar">
+        <span class="grow">${esc(data.school.name)}: ${students.length} card${students.length === 1 ? '' : 's'} on ${sheets.length} A4 sheet${sheets.length === 1 ? '' : 's'}</span>
+        <button class="primary" id="cardPrintBtn">Print</button>
+        <button class="primary" style="background:var(--sec-btn-bg); color:var(--text); border:1px solid var(--border); box-shadow:none;" id="cardCloseBtn">Close</button>
+      </div>
+      ${warnings.map(w => `<div class="cards-warn">${w}</div>`).join('')}
+      ${sheets.join('')}`;
+    document.body.appendChild(overlay);
+
+    document.getElementById('cardCloseBtn').onclick = closeCardOverlay;
+    document.getElementById('cardPrintBtn').onclick = async () => {
+      // wait for the photos, so none are missing on paper
+      await Promise.all(Array.from(overlay.querySelectorAll('img')).map(img =>
+        img.complete ? null : new Promise(resolve => { img.onload = img.onerror = resolve; })));
+      document.body.classList.add('printing-cards');
+      window.addEventListener('afterprint', () => document.body.classList.remove('printing-cards'), { once: true });
+      window.print();
+    };
+  }
+
   /* ---------------- GENERATE ---------------- */
   async function generatePins() {
     const school_id = document.getElementById('genSchoolSelect').value;

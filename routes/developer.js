@@ -5,6 +5,9 @@ const pool = require('../db/pool');
 const crypto = require('crypto');
 const { createToken, requireAuth, passwordVersion, safeEqual, invalidatePrincipal, invalidateSchool } = require('../utils/auth');
 const { loginProtection } = require('../utils/rateLimit');
+const { getSchoolProfile } = require('../utils/schoolInfo');
+const { getActiveTermSession } = require('../utils/activeTerm');
+const { publicBaseUrl } = require('../utils/security');
 
 const requireDeveloper = requireAuth('developer');
 const { generateTempPassword } = require('../utils/passwords');
@@ -504,5 +507,45 @@ router.get('/stats/schools/:id', requireDeveloper, async (req, res) => {
   }
 });
 
+
+// ==========================================
+// ID CARD PRINTING
+// ==========================================
+// The students of one school (optionally one class) for printing ID cards. Active students only.
+router.get('/schools/:id/id-cards', requireDeveloper, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid school id' });
+  const className = typeof req.query.class === 'string' && req.query.class.trim() ? req.query.class.trim() : null;
+  try {
+    const school = await getSchoolProfile(pool, id);
+    if (!school) return res.status(404).json({ error: 'School not found' });
+    const { session } = await getActiveTermSession(pool, id);
+
+    const params = [id];
+    let where = "school_id = $1 AND status = 'active'";
+    if (className) {
+      params.push(className);
+      where += ` AND class = $${params.length}`;
+    }
+    const { rows } = await pool.query(
+      `SELECT first_name, surname, middle_name, admission_no, class, photo_url, card_code
+         FROM students WHERE ${where}
+        ORDER BY class, surname, first_name
+        LIMIT 601`,
+      params
+    );
+    if (rows.length > 600) {
+      return res.status(400).json({ error: 'That is more than 600 students. Choose one class at a time.' });
+    }
+    res.json({
+      school: { id, name: school.school_name, logo_url: school.logo_url || null, session },
+      base_url: publicBaseUrl(req),
+      students: rows
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Failed to load students for ID cards' });
+  }
+});
 
 module.exports = router;

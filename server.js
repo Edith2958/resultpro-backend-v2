@@ -39,6 +39,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // Import API Routes
 const studentRouter = require('./routes/student');
 const verifyRouter = require('./routes/verify');
+const verifyStudentRouter = require('./routes/verify-student');
 const examOfficeRouter = require('./routes/exam-office');
 const termSettingsRouter = require('./routes/term-settings');
 const developerRouter = require('./routes/developer');
@@ -51,10 +52,12 @@ app.use('/api', apiNoStore);
 app.use('/api', requestLimiter({ windowMs: 5 * 60 * 1000, max: 6000, what: 'requests' }));
 app.use('/api/developer/public', requestLimiter({ windowMs: 60 * 1000, max: 120, what: 'school lookups' }));
 app.use('/api/verify', requestLimiter({ windowMs: 60 * 1000, max: 60, what: 'verification requests' }));
+app.use('/api/verify-student', requestLimiter({ windowMs: 60 * 1000, max: 60, what: 'verification requests' }));
 
 // Mount API Routes
 app.use('/api/student', studentRouter);
 app.use('/api/verify', verifyRouter);
+app.use('/api/verify-student', verifyStudentRouter);
 app.use('/api/exam-office', examOfficeRouter);
 app.use('/api/term-settings', termSettingsRouter);
 app.use('/api/developer', developerRouter);
@@ -91,6 +94,11 @@ app.get('/form-teacher', (req, res) => {
 
 app.get('/verify', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'verify.html'));
+});
+
+// The page behind the QR code on a student ID card
+app.get('/verify-student', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'verify-student.html'));
 });
 
 // Must be the last middleware: turns unexpected errors into a clean JSON answer

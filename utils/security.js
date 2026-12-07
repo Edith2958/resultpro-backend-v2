@@ -35,4 +35,12 @@ function corsOrigins(value) {
   return String(value || '').split(',').map((s) => s.trim()).filter(Boolean);
 }
 
-module.exports = { securityHeaders, apiNoStore, notFoundApi, errorHandler, corsOrigins };
+// The web address to put inside printed QR codes. Set PUBLIC_BASE_URL (for example
+// https://yourdomain.com) so printed cards keep working; otherwise the address the request came to is used.
+function publicBaseUrl(req, env = process.env) {
+  const configured = String(env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\/[^\s]+$/i.test(configured)) return configured;
+  return `${req.protocol}://${req.get('host')}`;
+}
+
+module.exports = { securityHeaders, apiNoStore, notFoundApi, errorHandler, corsOrigins, publicBaseUrl };
