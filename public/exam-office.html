@@ -830,6 +830,7 @@
         <button role="menuitem" onclick="switchTab('subjects', 'Subjects', event)" data-shortcut="b">📚 Subjects <span class="sc">B</span></button>
         <button role="menuitem" onclick="switchTab('teachers', 'Teachers', event)" data-shortcut="t">🧑‍🏫 Teachers <span class="sc">T</span></button>
         <button role="menuitem" onclick="switchTab('classes', 'Classes', event)" data-shortcut="c">🏷️ Classes <span class="sc">C</span></button>
+        <button role="menuitem" onclick="switchTab('placement', 'Class placement', event)" data-shortcut="l">🔀 Class placement <span class="sc">L</span></button>
         <button role="menuitem" onclick="switchTab('assignments', 'Assign subjects', event)" data-shortcut="a">🔗 Assign subjects <span class="sc">A</span></button>
         <button role="menuitem" onclick="switchTab('formTeachers', 'Form teachers', event)" data-shortcut="f">🎓 Form teachers <span class="sc">F</span></button>
         <button role="menuitem" onclick="switchTab('comments', 'Principal Comments', event)" data-shortcut="p">💬 Principal Comments &amp; Overrides <span class="sc">P</span></button>
@@ -869,7 +870,7 @@
       <div class="add-form" style="border-bottom:none; padding-bottom:0; margin-bottom:14px;">
         <div><label>Search</label><input type="text" id="studentSearch" placeholder="Surname, first name or admission no." oninput="debouncedSearch()" autocomplete="off" /></div>
         <div><label>Filter by class</label><select id="studentClassFilter" onchange="searchStudents()"><option value="">All classes</option></select></div>
-        <div></div>
+        <div><label>Status</label><select id="studentStatusFilter" onchange="searchStudents()"><option value="">All statuses</option><option value="active">Active</option><option value="graduated">Graduated</option><option value="withdrawn">Withdrawn</option></select></div>
       </div>
 
       <div id="studentsList" aria-live="polite"></div>
@@ -922,6 +923,34 @@
         <button class="primary" onclick="addClass()">Add class</button>
       </div>
       <div id="classesList" aria-live="polite"></div>
+    </div>
+
+    <!-- CLASS PLACEMENT -->
+    <div id="tab-placement" style="display:none;">
+      <p class="section-title">Class placement for a new session</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 14px;">Upload the list for <b>one class at a time</b>. Students already in the system are matched by admission number. Students who are not in the system are added as new. Old results are never changed.</p>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:12px;">
+        <div><label for="placeClass">Class</label><select id="placeClass" onchange="placementReset()"></select></div>
+        <div><label for="placeTerm">Term</label>
+          <select id="placeTerm" onchange="placementReset()"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+        <div><label for="placeSession">Session</label><input type="text" id="placeSession" placeholder="e.g. 2026/2027" oninput="this.dataset.touched='1'; placementReset()" /></div>
+      </div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:6px;">
+        <input type="file" id="placeFile" accept=".xlsx,.xls,.csv" onchange="placementReset()" style="flex:1; min-width:200px;" />
+        <button class="primary" style="width:auto;" onclick="previewPlacement()">Check the list</button>
+        <button class="small" onclick="downloadPlacementTemplate()">Download template</button>
+      </div>
+      <p class="empty-note" style="text-align:left; padding:0 0 10px; font-size:12px;">Columns: Surname, First name, Middle name, Admission No. Leave the admission number empty for new students. Excel (.xlsx) or CSV.</p>
+
+      <div id="placePreview" aria-live="polite"></div>
+      <div id="placeResult" aria-live="polite"></div>
+
+      <p class="section-title" style="margin-top:26px;">Students not placed yet</p>
+      <p class="empty-note" style="text-align:left; padding:0 0 10px;">When you have uploaded all the classes, anyone still listed here has no class for this session (for example, leavers).</p>
+      <button class="small" onclick="loadUnplaced()">Show students not placed this session</button>
+      <div id="placeUnplaced" style="margin-top:12px;" aria-live="polite"></div>
     </div>
 
     <!-- ASSIGN SUBJECTS -->
@@ -1457,7 +1486,7 @@
 
   /* ============ TAB SWITCH ============ */
   function switchTab(tab, label, evt) {
-    const all = ['students','subjects','teachers','classes','assignments','formTeachers',
+    const all = ['students','subjects','teachers','classes','placement','assignments','formTeachers',
                  'comments','termSettings','fees','pins','activeSession','settings'];
     all.forEach(t => {
       const el = document.getElementById(`tab-${t}`);
@@ -1481,8 +1510,271 @@
     if (tab === 'termSettings') prefillTermInputs().then(() => loadTermSettings());
     if (tab === 'fees') prefillTermInputs().then(() => searchFeeStatus());
     if (tab === 'pins') searchOfficePins();
+    if (tab === 'placement') initPlacementTab();
     if (tab === 'activeSession') loadActiveSchoolSettings();
     if (tab === 'settings') loadSchoolSettings();
+  }
+
+  /* ============ CLASS PLACEMENT ============ */
+  let placement = null;   // the list that was last checked: { class, term, session, rows, items }
+
+  async function initPlacementTab() {
+    const select = document.getElementById('placeClass');
+    if (!cache.classes.length) { try { await loadClasses(); } catch (e) {} }
+    const current = select.value;
+    select.innerHTML = '<option value="">Choose a class</option>' +
+      cache.classes.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
+    if (current) select.value = current;
+    const active = activeTermSession || await fetchActiveTermSession();
+    const sessionInput = document.getElementById('placeSession');
+    if (active && !sessionInput.dataset.touched) {
+      document.getElementById('placeTerm').value = active.term;
+      sessionInput.value = active.session;
+    }
+  }
+
+  // Changing the class, term, session or file makes the earlier preview out of date.
+  function placementReset() {
+    placement = null;
+    document.getElementById('placePreview').innerHTML = '';
+    document.getElementById('placeResult').innerHTML = '';
+  }
+
+  function csvCell(value) {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  function downloadCsv(filename, lines) {
+    // the BOM makes Excel read names with accents correctly
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+  }
+
+  function downloadPlacementTemplate() {
+    downloadCsv('class-list-template.csv', [
+      'Surname,First name,Middle name,Admission No',
+      'Okoro,Ada,Grace,AHS/23/0012',
+      'Eze,Chidi,,'
+    ]);
+  }
+
+  async function previewPlacement() {
+    const className = document.getElementById('placeClass').value;
+    const term = document.getElementById('placeTerm').value;
+    const session = document.getElementById('placeSession').value.trim();
+    const file = document.getElementById('placeFile').files[0];
+    if (!className) return showToast('Choose the class first.');
+    if (!file) return showToast('Choose the Excel or CSV file first.');
+
+    const form = new FormData();
+    form.append('file', file);
+    form.append('class', className);
+    form.append('term', term);
+    form.append('session', session);
+    const box = document.getElementById('placePreview');
+    box.innerHTML = '<p class="empty-note">Checking the list...</p>';
+    document.getElementById('placeResult').innerHTML = '';
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/placement/preview`, { method: 'POST', body: form }, 45000);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not check the file.');
+      placement = data;
+      renderPlacementPreview();
+    } catch (err) {
+      placement = null;
+      box.innerHTML = `<p class="empty-note" style="color:var(--fail); text-align:left;">${escapeHtml(err.message || 'Could not check the file.')}</p>`;
+    }
+  }
+
+  const PLACE_CHIP = 'display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:800; margin:0 6px 6px 0;';
+
+  function candidateLabel(c) {
+    const extra = c.status && c.status !== 'active' ? `, ${c.status}` : '';
+    return `${c.surname} ${c.first_name} (${c.admission_no}, ${c.class}${extra})`;
+  }
+
+  function renderPlacementPreview() {
+    const p = placement;
+    const by = (kind) => p.items.filter(i => i.kind === kind);
+    const moving = by('move'), same = by('same'), fresh = by('new'), decide = by('decide'), problems = by('problem');
+    const nm = (i) => `${i.input.surname} ${i.input.first_name}`.trim();
+
+    const chip = (n, label, colors) => `<span style="${PLACE_CHIP} ${colors}">${n} ${label}</span>`;
+    let html = `<div style="margin:6px 0 12px;"><b>${escapeHtml(p.class)}</b> &middot; ${escapeHtml(p.term)} &middot; ${escapeHtml(p.session)} &middot; ${p.items.length} rows<br>
+      ${chip(moving.length, 'moving in', 'background:var(--pass-bg); color:var(--pass);')}
+      ${chip(same.length, 'already in this class', 'background:var(--sec-btn-bg); color:var(--text-soft);')}
+      ${chip(fresh.length, 'new students', 'background:var(--pass-bg); color:var(--pass);')}
+      ${chip(decide.length, 'need your decision', decide.length ? 'background:#fff2cf; color:#8a5a00;' : 'background:var(--sec-btn-bg); color:var(--text-soft);')}
+      ${chip(problems.length, 'problems', problems.length ? 'background:var(--fail-bg); color:var(--fail);' : 'background:var(--sec-btn-bg); color:var(--text-soft);')}</div>`;
+
+    if (decide.length) {
+      html += `<p class="section-title" style="font-size:13px;">Need your decision (${decide.length})</p>`;
+      html += decide.map(i => {
+        const why = i.reason === 'name_differs'
+          ? `The admission number ${escapeHtml(i.input.admission_no)} belongs to <b>${escapeHtml(i.candidates[0].surname + ' ' + i.candidates[0].first_name)}</b>, but your list says <b>${escapeHtml(nm(i))}</b>.`
+          : `A student with the name <b>${escapeHtml(nm(i))}</b> is already in the system. Is it the same person?`;
+        const options = ['<option value="">Choose...</option>']
+          .concat(i.candidates.map(c => `<option value="existing:${c.id}">Yes, same student: ${escapeHtml(candidateLabel(c))}</option>`))
+          .concat(i.reason === 'name_differs' ? [] : ['<option value="new">No, this is a NEW student</option>'])
+          .concat(['<option value="skip">Skip this row</option>']).join('');
+        return `<div class="list-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+          <span>Row ${i.row}: ${why}</span>
+          <select class="place-choice" data-row="${i.row}" onchange="updatePlacementApply()">${options}</select>
+        </div>`;
+      }).join('');
+    }
+
+    if (problems.length) {
+      html += `<p class="section-title" style="font-size:13px; margin-top:16px;">Problems (${problems.length})</p>`;
+      html += problems.map(i => `<div class="list-row"><span>Row ${i.row}: <b>${escapeHtml(nm(i) || '(blank)')}</b> <span class="meta">&mdash; ${escapeHtml(i.problem)}</span></span></div>`).join('');
+      html += `<label style="display:flex; gap:8px; align-items:center; margin:8px 0; font-weight:700;"><input type="checkbox" id="placeSkipProblems" onchange="updatePlacementApply()" style="width:auto;"> Skip these ${problems.length} row${problems.length === 1 ? '' : 's'} and continue</label>`;
+    }
+
+    if (fresh.length) {
+      html += `<details style="margin-top:14px;" open><summary style="cursor:pointer; font-weight:800;">New students (${fresh.length})</summary>` +
+        fresh.map(i => {
+          const number = i.input.admission_no
+            ? `${escapeHtml(i.input.admission_no)}${i.warnings.includes('number_not_found') ? ' <span class="meta">(this number is not in the system yet, it will be used as typed)</span>' : ''}`
+            : `${escapeHtml(i.generated_admission_no || '')} <span class="meta">(new number)</span>`;
+          return `<div class="list-row"><span>${escapeHtml(nm(i))} <span class="meta">&mdash; ${number}</span></span></div>`;
+        }).join('') + '</details>';
+    }
+    if (moving.length) {
+      html += `<details style="margin-top:14px;"><summary style="cursor:pointer; font-weight:800;">Moving into ${escapeHtml(p.class)} (${moving.length})</summary>` +
+        moving.map(i => `<div class="list-row"><span>${escapeHtml(i.student.surname + ' ' + i.student.first_name)} <span class="meta">&mdash; ${escapeHtml(i.student.class)} &rarr; ${escapeHtml(p.class)}${i.warnings.includes('reactivated') ? ' (was ' + escapeHtml(i.student.status) + ', will be active again)' : ''}</span></span></div>`).join('') + '</details>';
+    }
+    if (same.length) {
+      html += `<details style="margin-top:14px;"><summary style="cursor:pointer; font-weight:800;">Already in ${escapeHtml(p.class)} (${same.length})</summary>` +
+        same.map(i => `<div class="list-row"><span>${escapeHtml(i.student.surname + ' ' + i.student.first_name)} <span class="meta">&mdash; ${escapeHtml(i.student.admission_no)}</span></span></div>`).join('') + '</details>';
+    }
+
+    html += `<div style="margin-top:16px;"><button class="primary" id="placeApplyBtn" style="width:auto;" onclick="applyPlacement()">Apply</button>
+      <span id="placeApplyHint" class="meta" style="margin-left:10px;"></span></div>`;
+    document.getElementById('placePreview').innerHTML = html;
+    updatePlacementApply();
+  }
+
+  function placementDecisions() {
+    const decisions = {};
+    document.querySelectorAll('.place-choice').forEach(sel => {
+      const row = sel.dataset.row;
+      if (!sel.value) return;
+      if (sel.value === 'new' || sel.value === 'skip') decisions[row] = { action: sel.value };
+      else decisions[row] = { action: 'existing', student_id: Number(sel.value.split(':')[1]) };
+    });
+    return decisions;
+  }
+
+  function updatePlacementApply() {
+    if (!placement) return;
+    const undecided = placement.items.filter(i => i.kind === 'decide').length - Object.keys(placementDecisions()).length;
+    const problems = placement.items.filter(i => i.kind === 'problem').length;
+    const skip = document.getElementById('placeSkipProblems');
+    const blockedByProblems = problems > 0 && !(skip && skip.checked);
+    const btn = document.getElementById('placeApplyBtn');
+    const hint = document.getElementById('placeApplyHint');
+    if (!btn) return;
+    btn.disabled = undecided > 0 || blockedByProblems;
+    hint.textContent = undecided > 0 ? `${undecided} row${undecided === 1 ? '' : 's'} still need${undecided === 1 ? 's' : ''} your decision`
+      : (blockedByProblems ? 'Tick "Skip these rows" to continue' : '');
+  }
+
+  async function applyPlacement() {
+    if (!placement) return;
+    const skip = document.getElementById('placeSkipProblems');
+    const n = placement.items.filter(i => i.kind !== 'problem').length;
+    if (!confirm(`Place the students in ${placement.class} for ${placement.term}, ${placement.session}? This changes their class from now on. Old results are not changed.`)) return;
+    const btn = document.getElementById('placeApplyBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/placement/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          class: placement.class, term: placement.term, session: placement.session,
+          rows: placement.rows, decisions: placementDecisions(), skip_problems: !!(skip && skip.checked)
+        })
+      }, 60000);
+      const data = await res.json();
+      if (!res.ok) {
+        const more = Array.isArray(data.details) && data.details.length ? ' ' + data.details.slice(0, 3).join(' ') : '';
+        throw new Error((data.error || 'Could not apply the placement.') + more);
+      }
+      showPlacementResult(data);
+      placement = null;
+      document.getElementById('placePreview').innerHTML = '';
+      document.getElementById('placeFile').value = '';
+      loadStudents();
+      if (document.getElementById('placeUnplaced').innerHTML) loadUnplaced();
+    } catch (err) {
+      showToast(err.message || 'Could not apply the placement.');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function showPlacementResult(data) {
+    const c = data.counts;
+    document.getElementById('placeResult').innerHTML = `
+      <div class="list-row" style="flex-direction:column; align-items:stretch; gap:8px; border-color:var(--pass);">
+        <b style="color:var(--pass);">Done: ${escapeHtml(data.class)} &middot; ${escapeHtml(data.term)} &middot; ${escapeHtml(data.session)}</b>
+        <span>${c.moved} moved in, ${c.already_here} already in this class, ${c.added} new student${c.added === 1 ? '' : 's'}${c.skipped ? ', ' + c.skipped + ' skipped' : ''}.</span>
+        <span class="meta">Now upload the next class.</span>
+        <div><button class="small" id="placeReportBtn">Download the report</button></div>
+      </div>`;
+    document.getElementById('placeReportBtn').onclick = () => {
+      downloadCsv(`placement-${data.class}-${data.session.replace('/', '-')}.csv`,
+        ['Row,Name,Admission No,What happened,From class,To class,Note'].concat(data.changes.map(ch =>
+          [ch.row, ch.name, ch.admission_no, ch.action, ch.from_class, ch.to_class, ch.note].map(csvCell).join(','))));
+    };
+  }
+
+  async function loadUnplaced() {
+    const box = document.getElementById('placeUnplaced');
+    const term = document.getElementById('placeTerm').value;
+    const session = document.getElementById('placeSession').value.trim();
+    box.innerHTML = '<p class="empty-note">Loading...</p>';
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/placement/unplaced?term=${encodeURIComponent(term)}&session=${encodeURIComponent(session)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load the list.');
+      if (!data.total) { box.innerHTML = '<p class="empty-note">Everyone has been placed for this session.</p>'; return; }
+      box.innerHTML = `<p class="meta" style="margin-bottom:8px;">${data.total} active student${data.total === 1 ? ' has' : 's have'} no class for ${escapeHtml(data.term)}, ${escapeHtml(data.session)}.</p>` +
+        data.groups.map(g => `<details class="list-row" style="display:block;">
+          <summary style="cursor:pointer; font-weight:800;">${escapeHtml(g.class)} &mdash; ${g.count} student${g.count === 1 ? '' : 's'}</summary>
+          <div style="margin:8px 0; font-size:13px;">${g.students.map(s => escapeHtml(s.name)).join(', ')}</div>
+          <button class="small unplaced-btn" data-class="${escapeHtml(g.class)}" data-status="graduated">Mark all as Graduated</button>
+          <button class="small unplaced-btn" data-class="${escapeHtml(g.class)}" data-status="withdrawn">Mark all as Withdrawn</button>
+        </details>`).join('');
+      box.querySelectorAll('.unplaced-btn').forEach(b => { b.onclick = () => markUnplaced(b.dataset.class, b.dataset.status); });
+    } catch (err) {
+      box.innerHTML = `<p class="empty-note" style="color:var(--fail);">${escapeHtml(err.message || 'Could not load the list.')}</p>`;
+    }
+  }
+
+  async function markUnplaced(className, status) {
+    const term = document.getElementById('placeTerm').value;
+    const session = document.getElementById('placeSession').value.trim();
+    if (!confirm(`Mark every student of ${className} who has not been placed for ${term}, ${session} as ${status}?`)) return;
+    try {
+      const res = await fetchWithTimeout(`${API_BASE}/api/exam-office/placement/unplaced/status`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ term, session, status, classes: [className] })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update the students.');
+      showToast(`${data.changed} student${data.changed === 1 ? '' : 's'} marked as ${status}.`);
+      loadUnplaced();
+      loadStudents();
+    } catch (err) {
+      showToast(err.message || 'Could not update the students.');
+    }
   }
 
   /* ============ LOAD ============ */
@@ -1568,6 +1860,8 @@
     const params = new URLSearchParams({ page: studentPage, pageSize: STUDENTS_PER_PAGE, school_id: getSchoolId() });
     if (search) params.set('search', search);
     if (classFilter) params.set('class', classFilter);
+    const statusFilter = document.getElementById('studentStatusFilter').value;
+    if (statusFilter) params.set('status', statusFilter);
 
     const list = document.getElementById('studentsList');
     renderSkeleton(list, 3);
@@ -1589,7 +1883,7 @@
           const middle = s.middle_name ? ` ${s.middle_name}` : '';
           return `
             <div class="list-row" id="student-row-${s.id}" style="--i:${i}">
-              <span><b>${s.surname}</b>, ${s.first_name}${middle} <span class="meta">— ${s.class}, admission no. ${s.admission_no}</span></span>
+              <span><b>${s.surname}</b>, ${s.first_name}${middle} <span class="meta">— ${s.class}, admission no. ${s.admission_no}</span>${studentStatusChip(s.status)}</span>
               <span>
                 <button class="small" onclick="startEditStudent(${s.id})">Edit</button>
                 <button class="delete-btn" onclick="deleteItem('students', ${s.id}, loadStudents, 'student-row-${s.id}')">Delete</button>
@@ -1610,6 +1904,14 @@
     }
   }
 
+  // A small label for students who are not active. Only fixed text, never anything a user typed.
+  function studentStatusChip(status) {
+    if (!status || status === 'active') return '';
+    const label = status === 'graduated' ? 'Graduated' : 'Withdrawn';
+    const colors = status === 'graduated' ? 'background:var(--sec-btn-bg); color:var(--text-soft);' : 'background:var(--fail-bg); color:var(--fail);';
+    return ` <span style="margin-left:6px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:800; ${colors}">${label}</span>`;
+  }
+
   function startEditStudent(id) {
     const s = lastStudentsList.find(st => st.id === id);
     if (!s) return;
@@ -1622,6 +1924,11 @@
         <input type="text" id="edit-middlename-${id}" value="${s.middle_name || ''}" placeholder="Middle name" style="flex:1; min-width:90px; padding:6px 8px; font-size:12px;" />
         <input type="text" id="edit-admno-${id}" value="${s.admission_no}" placeholder="Adm No" style="width:75px; padding:6px 8px; font-size:12px;" />
         <select id="edit-class-${id}" style="width:auto; padding:6px 8px; font-size:12px;">${classOptions}</select>
+        <select id="edit-status-${id}" style="width:auto; padding:6px 8px; font-size:12px;" title="Student status">
+          <option value="active" ${(s.status || 'active') === 'active' ? 'selected' : ''}>Active</option>
+          <option value="graduated" ${s.status === 'graduated' ? 'selected' : ''}>Graduated</option>
+          <option value="withdrawn" ${s.status === 'withdrawn' ? 'selected' : ''}>Withdrawn</option>
+        </select>
       </div>
       <span>
         <button class="small" onclick="saveEditStudent(${id})">Save</button>
@@ -1635,11 +1942,12 @@
     const middle_name = document.getElementById(`edit-middlename-${id}`).value.trim();
     const admission_no = document.getElementById(`edit-admno-${id}`).value.trim();
     const className = document.getElementById(`edit-class-${id}`).value;
+    const status = document.getElementById(`edit-status-${id}`).value;
     if (!surname || !first_name || !admission_no) return showToast('Surname, first name and admission number cannot be empty.');
     try {
       const res = await fetch(`${API_BASE}/api/exam-office/students/${id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ surname, first_name, middle_name, admission_no, class: className }),
+        body: JSON.stringify({ surname, first_name, middle_name, admission_no, class: className, status }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);

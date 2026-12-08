@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const pool = require('../db/pool');
 const { getActiveTermSession } = require('../utils/activeTerm');
+const { getClassInTerm } = require('../utils/classInTerm');
 const { getSchoolProfileOrBlank } = require('../utils/schoolInfo');
 const { getGrade, rankByTotal, ordinal } = require('../utils/grading');
 const { requireAuth, createToken } = require('../utils/auth');
@@ -190,6 +191,9 @@ router.get('/midterm-result', async (req, res) => {
       });
     }
 
+    // The class this student was in during THAT term (not today's class, which changes every session).
+    student.class = (await getClassInTerm(pool, student.id, term, session)) || student.class;
+
     const { rows } = await pool.query(
       `SELECT sub.id AS subject_id, sub.name AS subject_name, 
               m.assignment_score::numeric AS assignment_score, 
@@ -328,6 +332,9 @@ router.get('/result', async (req, res) => {
       return res.status(404).json({ error: 'Student not found' });
     }
     const student = studentRes.rows[0];
+    // The class this student was in during THAT term: positions and "highest" are worked out among
+    // that term's classmates, and the slip shows that class, even after the student has moved up.
+    student.class = (await getClassInTerm(pool, student.id, term, session)) || student.class;
 
     const scoresRes = await pool.query(
       `SELECT sub.id AS subject_id, sub.name AS subject_name,

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { getActiveTermSession } = require('../utils/activeTerm');
+const { classInTermSql } = require('../utils/classInTerm');
 const { getSchoolProfileOrBlank } = require('../utils/schoolInfo');
 const pool = require('../db/pool');
 const { getGrade, rankByTotal, ordinal } = require('../utils/grading');
@@ -56,13 +57,14 @@ function getSchoolSettings(schoolId) {
 }
 
 // Returns the student ids in an upload that are NOT in this class of this school.
-async function findStudentsOutsideClass(rows, className, schoolId) {
+async function findStudentsOutsideClass(rows, className, schoolId, term, session) {
   const ids = [...new Set(rows.map((r) => parseInt(r && r.student_id, 10)))];
   if (ids.length === 0) return [];
   if (ids.some((id) => Number.isNaN(id))) return ids;
   const { rows: found } = await pool.query(
-    'SELECT id FROM students WHERE school_id = $1 AND class = $2 AND id = ANY($3::int[])',
-    [schoolId, className, ids]
+    `SELECT s.id FROM students s
+      WHERE s.school_id = $1 AND ${classInTermSql('s', '$3', '$4')} = $2 AND s.id = ANY($5::int[])`,
+    [schoolId, className, term, session, ids]
   );
   const ok = new Set(found.map((r) => r.id));
   return ids.filter((id) => !ok.has(id));
@@ -137,8 +139,9 @@ router.get('/broadsheet', async (req, res) => {
     const subjects = subjectsRes.rows;
 
     const studentsRes = await pool.query(
-      `SELECT id, surname, first_name, middle_name, admission_no FROM students WHERE class = $1 AND school_id = $2 ORDER BY surname ASC`,
-      [className, req.user.school_id]
+      `SELECT s.id, s.surname, s.first_name, s.middle_name, s.admission_no FROM students s
+        WHERE ${classInTermSql('s', '$3', '$4')} = $1 AND s.school_id = $2 ORDER BY s.surname ASC`,
+      [className, req.user.school_id, term, session]
     );
     const students = studentsRes.rows.map(s => ({
       ...s,
@@ -212,7 +215,7 @@ router.get('/class-result-slips', async (req, res) => {
     const schoolSettings = await getSchoolSettings(req.user.school_id);
 
     const [studentsRes, subjectsRes] = await Promise.all([
-      pool.query(`SELECT id, surname, first_name, middle_name, admission_no, photo_url FROM students WHERE class = $1 AND school_id = $2 ORDER BY surname ASC`, [className, req.user.school_id]),
+      pool.query(`SELECT id, surname, first_name, middle_name, admission_no, photo_url FROM students s WHERE ${classInTermSql('s', '$3', '$4')} = $1 AND s.school_id = $2 ORDER BY s.surname ASC`, [className, req.user.school_id, term, session]),
       pool.query(`SELECT DISTINCT sub.id, sub.name FROM teacher_subjects ts JOIN subjects sub ON sub.id = ts.subject_id JOIN teachers tt ON tt.id = ts.teacher_id WHERE ts.class = $1 AND tt.school_id = $2 ORDER BY sub.name ASC`, [className, req.user.school_id])
     ]);
 
@@ -306,7 +309,7 @@ router.get('/roster', async (req, res) => {
               t.times_present, t.times_absent, t.total_days, t.form_teacher_comment, t.principal_comment
        FROM students s
        LEFT JOIN term_records t ON t.student_id = s.id AND t.term = $2 AND t.session = $3
-       WHERE s.class = $1 AND s.school_id = $4
+       WHERE ${classInTermSql('s', '$2', '$3')} = $1 AND s.school_id = $4
        ORDER BY s.surname ASC`,
       [className, term, session, req.user.school_id]
     );
@@ -326,7 +329,7 @@ router.post('/term-records', async (req, res) => {
 
   try {
     if (!(await isFormTeacherOf(teacher_id, className))) return res.status(403).json({ error: 'You are not the form teacher for this class' });
-    const strangers = await findStudentsOutsideClass(records, className, req.user.school_id);
+    const strangers = await findStudentsOutsideClass(records, className, req.user.school_id, term, session);
     if (strangers.length > 0) return res.status(400).json({ error: 'Some of these students are not in this class.' });
   } catch (err) {
     console.error(err);

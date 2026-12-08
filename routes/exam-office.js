@@ -5,6 +5,7 @@ const router = express.Router();
 const { requireAuth, createToken, passwordVersion, invalidatePrincipal } = require('../utils/auth');
 const { loginProtection } = require('../utils/rateLimit');
 const { getActiveTermSession, normalizeSession, normalizeTerm } = require('../utils/activeTerm');
+const { classInTermSql } = require('../utils/classInTerm');
 const pool = require('../db/pool');
 const multer = require('multer');
 const XLSX = require('xlsx');
@@ -61,6 +62,9 @@ router.post('/login', loginProtection((req) => req.body && req.body.email), asyn
 // Every route below needs a logged-in exam officer. The school and the officer come from the
 // signed token (req.user), never from what the browser sends.
 router.use(requireAuth('exam_officer'));
+
+// New session class placement (class-by-class upload of the reshuffled lists)
+router.use('/placement', require('./placement'));
 
 router.get('/settings', async (req, res) => {
   const school_id = req.user.school_id;
@@ -123,7 +127,10 @@ router.post('/term-records', async (req, res) => {
   student_id = parseInt(student_id, 10);
 
   try {
-    const studentRes = await pool.query('SELECT class FROM students WHERE id = $1 AND school_id = $2', [student_id, school_id]);
+    const studentRes = await pool.query(
+      `SELECT ${classInTermSql('s', '$3', '$4')} AS class FROM students s WHERE s.id = $1 AND s.school_id = $2`,
+      [student_id, school_id, term, session]
+    );
     if (studentRes.rows.length === 0) return res.status(404).json({ error: 'Student not found in your school' });
     const studentClass = studentRes.rows[0].class || null;
 
@@ -334,9 +341,11 @@ router.delete('/deadline-overrides/:id', async (req, res) => {
 // ==========================================
 // STUDENTS
 // ==========================================
+const STUDENT_STATUSES = ['active', 'graduated', 'withdrawn'];
+
 router.get('/students', async (req, res) => {
   const school_id = req.user.school_id;
-  const { search, class: className, page = 1, pageSize = 25 } = req.query;
+  const { search, class: className, status, page = 1, pageSize = 25 } = req.query;
   if (!school_id) return res.status(400).json({ error: 'school_id is required' });
 
   const limit = Math.min(Number(pageSize) || 25, 100);
@@ -353,6 +362,11 @@ router.get('/students', async (req, res) => {
     params.push(className);
     conditions.push(`class = $${params.length}`);
   }
+  if (status) {
+    if (!STUDENT_STATUSES.includes(status)) return res.status(400).json({ error: 'Status must be active, graduated or withdrawn' });
+    params.push(status);
+    conditions.push(`status = $${params.length}`);
+  }
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
   try {
@@ -363,7 +377,7 @@ router.get('/students', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT id, surname, first_name, middle_name,
               CONCAT(surname, ' ', first_name, CASE WHEN middle_name IS NOT NULL AND middle_name != '' THEN CONCAT(' ', middle_name) ELSE '' END) AS name,
-              admission_no, class, photo_url, created_at
+              admission_no, class, photo_url, status, created_at
        FROM students
        ${whereClause}
        ORDER BY class ASC, surname ASC
@@ -468,9 +482,12 @@ router.delete('/students/:id', async (req, res) => {
 router.put('/students/:id', async (req, res) => {
   const school_id = req.user.school_id;
   const id = parseInt(req.params.id, 10);
-  const { surname, first_name, middle_name, admission_no, class: className } = req.body;
-  if (!surname && !first_name && !middle_name && !admission_no && !className) {
+  const { surname, first_name, middle_name, admission_no, class: className, status } = req.body;
+  if (!surname && !first_name && !middle_name && !admission_no && !className && !status) {
     return res.status(400).json({ error: 'Provide at least one student field to update' });
+  }
+  if (status !== undefined && !STUDENT_STATUSES.includes(status)) {
+    return res.status(400).json({ error: 'Status must be active, graduated or withdrawn' });
   }
   try {
     const { rows } = await pool.query(
@@ -479,11 +496,12 @@ router.put('/students/:id', async (req, res) => {
          first_name = COALESCE($2, first_name),
          middle_name = COALESCE($3, middle_name),
          admission_no = COALESCE($4, admission_no),
-         class = COALESCE($5, class)
+         class = COALESCE($5, class),
+         status = COALESCE($8, status)
        WHERE id = $6 AND school_id = $7
        RETURNING id, surname, first_name, middle_name,
                  CONCAT(surname, ' ', first_name, CASE WHEN middle_name IS NOT NULL AND middle_name != '' THEN CONCAT(' ', middle_name) ELSE '' END) AS name,
-                 admission_no, class, photo_url`,
+                 admission_no, class, photo_url, status`,
       [
         surname?.trim() || null,
         first_name?.trim() || null,
@@ -491,10 +509,24 @@ router.put('/students/:id', async (req, res) => {
         admission_no?.trim() || null,
         className || null,
         id,
-        school_id
+        school_id,
+        status || null
       ]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Student not found' });
+
+    // Remember which class the student is in for the current term, so their old terms keep their old class.
+    if (className) {
+      const active = await getActiveTermSession(pool, school_id);
+      if (active.configured) {
+        await pool.query(
+          `INSERT INTO student_term_enrollments (student_id, class, term, session)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (student_id, term, session) DO UPDATE SET class = EXCLUDED.class`,
+          [id, className, active.term, active.session]
+        );
+      }
+    }
     res.json({ student: rows[0] });
   } catch (err) {
     if (err.code === '23505') return res.status(400).json({ error: 'A student with that admission number already exists' });

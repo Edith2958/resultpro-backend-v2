@@ -4,6 +4,7 @@ const { requireAuth, createToken, passwordVersion, invalidatePrincipal } = requi
 const { loginProtection } = require('../utils/rateLimit');
 const router = express.Router();
 const { getActiveTermSession } = require('../utils/activeTerm');
+const { classInTermSql } = require('../utils/classInTerm');
 const pool = require('../db/pool');
 const { getGrade, getMidTermRemark } = require('../utils/grading');
 const bcrypt = require('bcrypt');
@@ -112,13 +113,14 @@ async function isAssigned(teacherId, className, subjectId) {
 }
 
 // Returns the student ids in a score upload that are NOT in this class of this school.
-async function findStudentsOutsideClass(scores, className, schoolId) {
+async function findStudentsOutsideClass(scores, className, schoolId, term, session) {
   const ids = [...new Set(scores.map((s) => parseInt(s && s.student_id, 10)))];
   if (ids.length === 0) return [];
   if (ids.some((id) => Number.isNaN(id))) return ids;
   const { rows } = await pool.query(
-    'SELECT id FROM students WHERE school_id = $1 AND class = $2 AND id = ANY($3::int[])',
-    [schoolId, className, ids]
+    `SELECT s.id FROM students s
+      WHERE s.school_id = $1 AND ${classInTermSql('s', '$3', '$4')} = $2 AND s.id = ANY($5::int[])`,
+    [schoolId, className, term, session, ids]
   );
   const found = new Set(rows.map((r) => r.id));
   return ids.filter((id) => !found.has(id));
@@ -183,7 +185,7 @@ router.get('/roster', async (req, res) => {
        LEFT JOIN student_term_enrollments ste ON ste.student_id = s.id AND ste.term = $3 AND ste.session = $4
        LEFT JOIN mid_term_results m
          ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
-       WHERE s.class = $1 AND s.school_id = $5
+       WHERE ${classInTermSql('s', '$3', '$4')} = $1 AND s.school_id = $5
        ORDER BY s.surname ASC`,
       [className, subject_id, term, session, req.user.school_id]
     );
@@ -231,7 +233,7 @@ router.post('/midterm-scores', async (req, res) => {
     }
 
     // Every student in the upload must really be in this class of YOUR school.
-    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id);
+    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id, term, session);
     if (strangers.length > 0) {
       return res.status(400).json({ error: 'Some of these students are not in this class.' });
     }
@@ -323,7 +325,7 @@ router.get('/fullterm-roster', async (req, res) => {
          ON m.student_id = s.id AND m.subject_id = $2 AND m.term = $3 AND m.session = $4
        LEFT JOIN results r
          ON r.student_id = s.id AND r.subject_id = $2 AND r.term = $3 AND r.session = $4
-       WHERE s.class = $1 AND s.school_id = $5
+       WHERE ${classInTermSql('s', '$3', '$4')} = $1 AND s.school_id = $5
        ORDER BY s.surname ASC`,
       [className, subject_id, term, session, req.user.school_id]
     );
@@ -382,7 +384,7 @@ router.post('/fullterm-scores', async (req, res) => {
     }
 
     // Every student in the upload must really be in this class of YOUR school.
-    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id);
+    const strangers = await findStudentsOutsideClass(scores, className, req.user.school_id, term, session);
     if (strangers.length > 0) {
       return res.status(400).json({ error: 'Some of these students are not in this class.' });
     }
